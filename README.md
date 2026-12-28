@@ -1,6 +1,6 @@
-# DOS to ELKS
+# dos2elks - experimental native DOS API compatibility for ELKS
 
-A fork that targets:
+The project targets:
 
 * DOS compatibility under ELKS
 * CP/M-86 compatibility
