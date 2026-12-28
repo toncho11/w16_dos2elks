@@ -3,4 +3,4 @@
 A fork that targets:
 
 * DOS compatibility under ELKS
-* CP/M x86 compatibility
+* CP/M-86 compatibility
