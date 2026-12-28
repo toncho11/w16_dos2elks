@@ -28,7 +28,7 @@ target has no Nano-X dependency and currently requires no ELKS syscalls.
 ## Status
 
 Early prototype based on w16 for ELKS and previous work on a DOS API compatibility layer for ELKS that required kernel modifications. dos2elks supports
-COM and MZ EXE loading, DOS memory management, file and directory operations, keyboard input and basic BIOS text-mode services, without kernel modifications; native execution remains to be validated. 
+COM and MZ EXE loading, DOS memory management, file and directory operations, keyboard input and basic BIOS text-mode services, without kernel modifications. Requires testing. 
 
 ## Future CP/M-86 compatibility
 
