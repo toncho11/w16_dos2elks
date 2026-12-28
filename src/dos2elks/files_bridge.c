@@ -1,0 +1,153 @@
+/* Compile the upstream filesystem implementation in this translation unit.
+ * Its private path and handle helpers are the only intentional source-level
+ * coupling. The parent files.c is not separately linked into dos2elks. */
+#include "dos.h"
+#include "../files.c"
+#include <time.h>
+
+u16 dos_file_open(u16 s,u16 o,u16 mode,u16 create,u16 *out)
+{
+    char name[PATHLEN],path[PATHLEN];int flags,h;
+    if(dos_guest_string(name,s,o,sizeof(name)))return 87;
+    if(create){
+        if(mode&~0x20u)return 5; /* unsupported DOS attributes */
+        flags=O_RDWR|O_CREAT|(create==2?O_EXCL:O_TRUNC);
+    }else{
+        /* DOS bit 7 is the no-inherit flag; EXEC is not implemented. */
+        flags=access_mode(mode&0x7f);if(flags<0)return 12;
+    }
+    if(local_path(name,path,create?1:0))return dos_error();
+    h=new_handle(path,flags);if(h<0)return dos_error();
+    *out=(u16)h;return 0;
+}
+u16 dos_file_dir(u16 s,u16 o,int make)
+{
+    char name[PATHLEN],path[PATHLEN];
+    if(dos_guest_string(name,s,o,sizeof(name)))return 87;
+    if(make){
+        if(local_path(name,path,1)||mkdir(path,0777))return dos_error();
+    }else{
+        if(files_directory(name,path,0)||!strcmp(path,".")||!strcmp(path,dos_cwd))return 5;
+        if(rmdir(path))return dos_error();
+    }
+    return 0;
+}
+u16 dos_file_dup(u16 from,u16 to,int force,u16 *out)
+{
+    int i=file_index(from),j,fd,src;u8 mode;
+    if(i<0){if(from>2)return 6;src=from;mode=from?3:9;}
+    else {src=files[i].fd;mode=files[i].used;}
+    if(force){
+        if(to<FILE_BASE||to>=FILE_BASE+FILES)return 6; /* redirection of standard handles deferred */
+        j=to-FILE_BASE;
+        if(from==to){*out=to;return 0;}
+    }else{
+        for(j=0;j<FILES&&files[j].used;j++);
+        if(j==FILES)return 4;
+    }
+    fd=dup(src);if(fd<0)return dos_error();
+    if(files[j].used)files_close(j+FILE_BASE);
+    files[j].fd=fd;files[j].used=mode;files[j].dirty=0;*out=(u16)(j+FILE_BASE);
+    return 0;
+}
+static void packed_time(time_t t,u16 *date,u16 *timeword)
+{
+    struct tm *tm=localtime(&t);int year;
+    *date=*timeword=0;
+    if(!tm)return;
+    year=tm->tm_year+1900;if(year<1980)year=1980;if(year>2107)year=2107;
+    *date=(u16)(((u16)(year-1980)<<9)|((tm->tm_mon+1)<<5)|tm->tm_mday);
+    *timeword=(u16)((tm->tm_hour<<11)|(tm->tm_min<<5)|(tm->tm_sec/2));
+}
+u16 dos_file_stamp(u16 handle,u16 *date,u16 *timeword)
+{
+    struct stat st;int i=file_index(handle);
+    if(i<0)return 6;
+    if(fstat(files[i].fd,&st))return dos_error();
+    packed_time(st.st_mtime,date,timeword);return 0;
+}
+
+/* FindFirst/FindNext return an ordinary DOS 43-byte DTA, not a Win16 dialog
+ * list. Four independent search slots, token stored in DTA private bytes.
+ * Only actual 8.3 names are exposed; no guessed long-name aliases. */
+#define SEARCHES 4
+struct search { DIR *dir;char path[PATHLEN];u8 pattern[11];u16 attr,token; };
+static struct search searches[SEARCHES];
+static u16 sequence;
+static void stop_search(unsigned i)
+{
+    if(searches[i].dir)closedir(searches[i].dir);
+    searches[i].dir=0;
+}
+void dos_find_close(void){unsigned i;for(i=0;i<SEARCHES;i++)stop_search(i);}
+static u8 upper(u8 c){return c>='a'&&c<='z'?c-32:c;}
+static int name83(const char *s,u8 out[11],int wildcard)
+{
+    unsigned i=0,limit=8,ext=0,n=0;u8 c;
+    memset(out,' ',11);
+    while((c=(u8)*s++)){
+        if(c=='.'){
+            if(ext||!i)return -1;
+            i=8;limit=11;ext=1;continue;
+        }
+        if(wildcard&&c=='*'){
+            while(i<limit)out[i++]='?';
+            while(*s&&*s!='.')s++;
+            n++;continue;
+        }
+        if(i==limit||c<=32||c>=127||strchr("\\/:;,+[]=<>|\"",(char)c)||(!wildcard&&c=='?'))return -1;
+        out[i++]=upper(c);n++;
+    }
+    return n?0:-1;
+}
+static int match83(const u8 *p,const u8 *n)
+{
+    unsigned i;for(i=0;i<11;i++)if(p[i]!='?'&&p[i]!=n[i])return 0;return 1;
+}
+static void put16(u8 *p,u16 x){p[0]=(u8)x;p[1]=(u8)(x>>8);}
+static void put32(u8 *p,u32 x){put16(p,(u16)x);put16(p+2,(u16)(x>>16));}
+u16 dos_find(u16 s,u16 o,u16 attrs,u16 ds,u16 dta,int first)
+{
+    u8 out[43],shortname[11];unsigned i,j,k;u16 token,date,timeword,attr;
+    char pattern[PATHLEN],prefix[PATHLEN],path[2*PATHLEN],*leaf,*p;
+    struct search *q;struct dirent *entry;struct stat st;
+    if(!dos_guest_range(ds,dta,sizeof(out)))return 87;
+    if(first){
+        if(dos_guest_string(pattern,s,o,sizeof(pattern)))return 87;
+        /* Recycle an earlier search associated with this DTA. */
+        fcopy_in(out,ds,dta,4);
+        i=out[0];
+        if(out[1]==0xda&&i<SEARCHES&&searches[i].token==(u16)(out[2]|(u16)out[3]<<8))stop_search(i);
+        for(i=0;i<SEARCHES&&searches[i].dir;i++);
+        if(i==SEARCHES)return 4;
+        leaf=pattern;for(p=pattern;*p;p++)if(*p=='/'||*p=='\\'||*p==':')leaf=p+1;
+        if(leaf==pattern)strcpy(prefix,".");
+        else {k=leaf-pattern;memcpy(prefix,pattern,k);prefix[k]=0;}
+        q=searches+i;
+        if(!strcmp(leaf,"*"))leaf="*.*";
+        if(name83(leaf,q->pattern,1))return 2;
+        if(files_directory(prefix,q->path,0))return 3;
+        q->dir=opendir(q->path);if(!q->dir)return dos_error();
+        q->attr=attrs;if(++sequence==0)++sequence;q->token=sequence;
+    }else{
+        fcopy_in(out,ds,dta,4);i=out[0];token=(u16)(out[2]|(u16)out[3]<<8);
+        if(out[1]!=0xda||i>=SEARCHES||!searches[i].dir||searches[i].token!=token)return 18;
+        q=searches+i;
+    }
+    while((entry=readdir(q->dir))!=0){
+        if(entry->d_name[0]=='.'||name83(entry->d_name,shortname,0)||!match83(q->pattern,shortname))continue;
+        if(strlen(q->path)+strlen(entry->d_name)+2>=sizeof(path))continue;
+        strcpy(path,q->path);strcat(path,"/");strcat(path,entry->d_name);
+        if(lstat(path,&st)||(!S_ISREG(st.st_mode)&&!S_ISDIR(st.st_mode)))continue;
+        attr=S_ISDIR(st.st_mode)?0x10:0x20;if(!(st.st_mode&0222))attr|=1;
+        if((attr&0x10)&&!(q->attr&0x10))continue;
+        if((q->attr&8)&&!(q->attr&~8u))continue; /* volume label not available */
+        memset(out,0,sizeof(out));out[0]=(u8)i;out[1]=0xda;put16(out+2,q->token);
+        packed_time(st.st_mtime,&date,&timeword);out[21]=(u8)attr;
+        put16(out+22,timeword);put16(out+24,date);put32(out+26,(u32)st.st_size);
+        j=0;for(k=0;k<8&&shortname[k]!=' ';k++)out[30+j++]=shortname[k];
+        if(shortname[8]!=' '){out[30+j++]='.';for(k=8;k<11&&shortname[k]!=' ';k++)out[30+j++]=shortname[k];}
+        fcopy_out(ds,dta,out,sizeof(out));return 0;
+    }
+    stop_search(i);return first?2:18;
+}

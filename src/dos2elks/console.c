@@ -1,0 +1,158 @@
+/* Adapted from the original dos2elks terminal and BIOS keyboard handlers.
+ * One non-consuming key buffer for DOS and BIOS, with ZF for polling.
+ * No IRQ1 hook: ELKS retains physical keyboard ownership. */
+#include "dos.h"
+#include <unistd.h>
+#include <stdio.h>
+#include <string.h>
+#include <errno.h>
+#include <termios.h>
+#include <sys/select.h>
+#include <sys/time.h>
+static struct termios saved;
+static int tty_saved;
+static int pending,extended;
+static u16 keybuf;
+static u8 row,col;
+static int byte_read(int block,int millis,u8 *c)
+{
+    int n;fd_set set;struct timeval t;
+    if(!block){
+        FD_ZERO(&set);FD_SET(0,&set);t.tv_sec=0;t.tv_usec=(long)millis*1000;
+        if(select(1,&set,0,0,&t)<=0)return 0;
+    }
+    do{n=read(0,c,1);}while(n<0&&errno==EINTR);
+    return n==1;
+}
+int dos_console_open(void)
+{
+    struct termios t;
+    row=col=0;pending=extended=0;tty_saved=0;
+    if(!isatty(0))return 0;
+    if(tcgetattr(0,&saved))return -1;
+    t=saved;t.c_lflag&=~(ECHO|ICANON|ISIG|IEXTEN);
+    t.c_iflag&=~(ICRNL|INLCR|IGNCR|IXON|IXOFF|ISTRIP);
+    t.c_cc[VMIN]=1;t.c_cc[VTIME]=0;
+    if(tcsetattr(0,TCSANOW,&t))return -1;
+    tty_saved=1;return 0;
+}
+void dos_console_close(void)
+{
+    if(tty_saved)tcsetattr(0,TCSANOW,&saved);
+    tty_saved=0;
+}
+static u8 scancode(u8 c)
+{
+    static const char keys[]="1234567890-=qwertyuiop[]asdfghjkl;'`\\zxcvbnm,./";
+    static const u8 scans[]={2,3,4,5,6,7,8,9,10,11,12,13,16,17,18,19,20,21,22,23,24,25,26,27,
+        30,31,32,33,34,35,36,37,38,39,40,41,43,44,45,46,47,48,49,50,51,52,53};
+    const char *p;
+    if(c==13||c==10)return 0x1c;
+    if(c==8||c==127)return 0x0e;
+    if(c==9)return 0x0f;
+    if(c==27)return 1;
+    if(c==' ')return 0x39;
+    if(c>=1&&c<=26)c+='a'-1;
+    if(c>='A'&&c<='Z')c+='a'-'A';
+    if(c&&(p=strchr(keys,c))!=0)return scans[p-keys];
+    return 0;
+}
+static u8 arrow(u8 c)
+{
+    switch(c){case 'A':return 0x48;case 'B':return 0x50;case 'C':return 0x4d;case 'D':return 0x4b;
+    case 'H':return 0x47;case 'F':return 0x4f;default:return 0;}
+}
+static u8 tilde(unsigned n)
+{
+    switch(n){case 1:case 7:return 0x47;case 2:return 0x52;case 3:return 0x53;case 4:case 8:return 0x4f;
+    case 5:return 0x49;case 6:return 0x51;case 11:return 0x3b;case 12:return 0x3c;case 13:return 0x3d;
+    case 14:return 0x3e;case 15:return 0x3f;case 17:return 0x40;case 18:return 0x41;case 19:return 0x42;
+    case 20:return 0x43;case 21:return 0x44;case 23:return 0x85;case 24:return 0x86;default:return 0;}
+}
+/* Preserve a byte following an unrecognized ESC sequence. Common ELKS tty
+ * ESC a..l function keys, ANSI arrows and SS3/CSI keys are supported. */
+static int pushed=-1;
+static int new_key(int block,u16 *out)
+{
+    u8 c,b,s=0;unsigned n;
+    if(pushed>=0){c=(u8)pushed;pushed=-1;}
+    else if(!byte_read(block,0,&c))return 0;
+    if(c==27&&tty_saved&&byte_read(0,30,&b)){
+        if(b>='a'&&b<='l')s=b<='j'?(u8)(0x3b+b-'a'):(u8)(0x85+b-'k');
+        else if(b=='['||b=='O'){
+            if(byte_read(0,30,&b)){
+                s=arrow(b);
+                if(!s&&b>='P'&&b<='S')s=0x3b+b-'P';
+                if(!s&&b>='0'&&b<='9'){
+                    n=b-'0';
+                    while(byte_read(0,30,&b)&&b>='0'&&b<='9'&&n<100)n=n*10+b-'0';
+                    if(b=='~')s=tilde(n);
+                }
+            }
+        }else pushed=b;
+        if(s){*out=(u16)s<<8;return 1;}
+    }
+    if(tty_saved&&c==10)c=13;
+    if(tty_saved&&c==127)c=8;
+    *out=((u16)scancode(c)<<8)|c;return 1;
+}
+int dos_key(int block,int consume,u16 *key)
+{
+    if(!pending){if(!new_key(block,&keybuf))return 0;pending=1;}
+    *key=keybuf;if(consume)pending=0;return 1;
+}
+int dos_char(int block,int consume,u8 *ch)
+{
+    u16 key;
+    if(extended){*ch=(u8)extended;if(consume)extended=0;return 1;}
+    if(!dos_key(block,consume,&key))return 0;
+    *ch=(u8)key;if(!*ch&&consume)extended=key>>8;
+    return 1;
+}
+void dos_key_flush(void){u16 k;extended=0;pending=0;pushed=-1;while(dos_key(0,1,&k));}
+static int output(const void *p,u16 n)
+{
+    int rc;u16 done=0;
+    while(done<n){
+        rc=write(1,(const u8 *)p+done,n-done);
+        if(rc<0&&errno==EINTR)continue;
+        if(rc<=0)return done?(int)done:rc;
+        done+=(u16)rc;
+    }
+    return done;
+}
+int dos_console_write(const void *data,u16 n)
+{
+    const u8 *p=data;u16 i;u8 c;
+    int sent=output(data,n);
+    if(sent<=0)return sent;
+    for(i=0;i<(u16)sent;i++){c=p[i];if(c==13)col=0;else if(c==10){if(row<24)row++;}
+        else if(c==8){if(col)col--;}else if(c>=32&&! (c==127)){if(++col>=80){col=0;if(row<24)row++;}}}
+    return sent;
+}
+static void cursor(u8 r,u8 c)
+{
+    char cmd[20];row=r<25?r:24;col=c<80?c:79;
+    sprintf(cmd,"\033[%u;%uH",(unsigned)row+1,(unsigned)col+1);
+    output(cmd,strlen(cmd));
+}
+void dos_video(struct dos_regs *r)
+{
+    u8 ah=r->ax>>8,al=r->ax,bh=r->bx>>8;
+    u8 oldrow=row,oldcol=col;u16 n;
+    switch(ah){
+    case 0x00:if(al==2||al==3){output("\033[2J\033[H",7);row=col=0;}break;
+    case 0x01:break; /* cursor shape not represented */
+    case 0x02:if(!bh)cursor(r->dx>>8,r->dx);break;
+    case 0x03:r->dx=((u16)row<<8)|col;r->cx=0x0607;break;
+    case 0x05:break; /* only page 0 */
+    case 0x06:case 0x07:
+        if(!al&&!r->cx&&r->dx==0x184f){output("\033[2J",4);cursor(oldrow,oldcol);}break;
+    case 0x09:case 0x0a:
+        /* Approximation: no attributes, one visible page. */
+        if(!bh){n=r->cx;if(n>2000)n=2000;while(n--)dos_console_write(&al,1);cursor(oldrow,oldcol);}break;
+    case 0x0e:dos_console_write(&al,1);break;
+    case 0x0f:r->ax=0x5003;r->bx&=0xff;break;
+    default:break;
+    }
+}
