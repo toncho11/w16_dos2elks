@@ -1,6 +1,6 @@
-/* Native DOS personality: DOS and BIOS services from original dos2elks,
- * corrected for the W16 register frame and real far-memory model.
- * Unsupported operations fail visibly rather than pretending success. */
+/* Native DOS personality
+ * Unsupported operations fail visibly rather than pretending success. 
+ */
 #include "dos.h"
 #include <unistd.h>
 #include <stdio.h>

@@ -1,6 +1,6 @@
-/* Adapted from the original dos2elks terminal and BIOS keyboard handlers.
- * One non-consuming key buffer for DOS and BIOS, with ZF for polling.
- * No IRQ1 hook: ELKS retains physical keyboard ownership. */
+/* One non-consuming key buffer for DOS and BIOS, with ZF for polling.
+ * No IRQ1 hook: ELKS retains physical keyboard ownership. 
+ */
 #include "dos.h"
 #include <unistd.h>
 #include <stdio.h>
@@ -14,6 +14,7 @@ static int tty_saved;
 static int pending,extended;
 static u16 keybuf;
 static u8 row,col;
+
 static int byte_read(int block,int millis,u8 *c)
 {
     int n;fd_set set;struct timeval t;

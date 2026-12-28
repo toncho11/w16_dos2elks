@@ -1,5 +1,6 @@
 /* One owned far allocation, not a 640-KB near malloc. DOS MCBs partition it.
- * The ELKS allocation stays resident until the interrupt hooks are removed. */
+ * The ELKS allocation stays resident until the interrupt hooks are removed. 
+ */
 #include "dos.h"
 #include <string.h>
 #define BLOCKS 48

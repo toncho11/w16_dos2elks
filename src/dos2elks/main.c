@@ -1,3 +1,5 @@
+/* dos2elks executable
+*/
 #include "dos.h"
 #include <stdio.h>
 #include <stdlib.h>
