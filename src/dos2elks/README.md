@@ -24,7 +24,7 @@ It has two backends:
     ELKS libc and system calls
 
     backend_kernel.c   (reserved future backend; currently ENOSYS)
-    cpm2elks           (separate future CP/M-86 personality; currently stub)
+    cpm2elks.c         (separate future CP/M-86 personality; currently stub)
 
 ## Status
 
@@ -46,10 +46,13 @@ translation (INT E0h) will be required. No CPU emulation is needed.
 
 ## Build
 
-In Linux or WSL2, build the ELKS ia16 toolchain and libc first, following
-an ELKS build. The stock kernel configuration must support native
-medium-model binaries (CONFIG_EXEC_MMODEL=y) as in a normal W16 setup.
-Run from the root of your W16 fork:
+The Makefile supports two build modes: host regression testing on modern Linux or WSL2 using GCC and Python 3, and native ELKS execution using the IA16 toolchain.
+
+For host compilation and testing:
+
+    make -C src/dos2elks test
+
+For the native build, first build the ELKS IA16 toolchain and libc. The kernel configuration must support medium-model binaries (CONFIG_EXEC_MMODEL=y). Run from the root of your W16 fork:
 
     export ELKS_ROOT=/absolute/path/to/elks
     source "$ELKS_ROOT/env.sh"
@@ -59,13 +62,12 @@ or:
 
     sh src/dos2elks/build.sh TOPDIR="$ELKS_ROOT"
 
-The build creates:
+The native build creates:
 
-- src/dos2elks/dos2elks: native ELKS medium-model a.out executable to run DOS programs
-- src/dos2elks/cpm2elks: native ELKS small-model placeholder executable for CP/M-86 applications
+- `src/dos2elks/dos2elks`: native ELKS medium-model a.out executable for DOS applications.
+- `src/dos2elks/cpm2elks`: native ELKS small-model placeholder executable for CP/M-86 applications.
 
-NOTE: The original root "make" still builds W16 only; the two targets are
-intentionally independent.
+NOTE: Host tests do not execute guest 8086 instructions.
 
 ## Run on ELKS
 
