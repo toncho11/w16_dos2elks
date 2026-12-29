@@ -7,8 +7,9 @@ ELKS** (not an 8086 emulator). A DOS .COM or plain MZ .EXE gets a PSP,
 environment, paragraph memory arena, and native entry registers. DOS
 and selected BIOS software interrupts are serviced in user space.
 
-The existing W16 executable continues to work independently. This
-target has no Nano-X dependency and currently requires no ELKS syscalls.
+It has two backends: 
+* an enhanced W16-based backend that requires no ELKS kernel modifications
+* a future kernel-based backend that requires the implementation of an interrupt trampoline in the ELKS kernel
 
     DOS COM / MZ EXE
            |
@@ -27,8 +28,14 @@ target has no Nano-X dependency and currently requires no ELKS syscalls.
 
 ## Status
 
-Early prototype based on w16 for ELKS and previous work on a DOS API compatibility layer for ELKS that required kernel modifications. dos2elks supports
-COM and MZ EXE loading, DOS memory management, file and directory operations, keyboard input and basic BIOS text-mode services, without kernel modifications. The project requires testing. 
+Early prototype that implements W16 backend for ELKS and uses previous work on a DOS API compatibility layer. 
+The kernel backend is not yet implemented. dos2elks with w16 backend supports COM and MZ EXE loading, DOS memory management, file 
+and directory operations, keyboard input and basic BIOS text-mode services. The CP/M-86 compatibility is also not implemented yet.
+The project require testing. 
+
+## Future kernel-assisted DOS compatibility
+
+The kernel backend will use a kernel-assisted trampoline to intercept DOS interrupts, save CPU registers, invoke the DOS compatibility handler and resume guest execution. It will reuse the existing dos2elks loader and DOS services while supporting multiple stack segments, safer interrupt routing and automatic cleanup. ELKS kernel ABI extensions will be required, but no CPU emulation is needed.
 
 ## Future CP/M-86 compatibility
 
