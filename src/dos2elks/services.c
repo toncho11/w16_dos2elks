@@ -2,6 +2,7 @@
  * Unsupported operations fail visibly rather than pretending success. 
  */
 #include "dos.h"
+#include "vga.h"
 #include <unistd.h>
 #include <stdio.h>
 #include <string.h>
@@ -46,7 +47,7 @@ static u16 std_transfer(u16 handle,u16 s,u16 off,u16 n,int writing,u16 *done)
         k=(u16)(n-*done)>(u16)sizeof(b)?(u16)sizeof(b):(u16)(n-*done);
         if(writing){
             fcopy_in(b,s,off+*done,k);
-            if(handle==1)rc=dos_console_write(b,k);else rc=write(2,b,k);
+            rc=dos_output(handle,b,k);
         }else{
             for(j=0;j<k;j++){if(!dos_char(!*done&&!j,1,&b[j]))break;}
             rc=j;if(rc>0)fcopy_out(s,off+*done,b,(u16)rc);
@@ -73,13 +74,13 @@ static int console_input(struct dos_regs *r,u8 ah)
     switch(ah){
     case 1:case 7:case 8:
         if(!std_open[0]||!dos_char(1,1,&c)){ALSET(r,0);return -1;}
-        if(ah==1&&std_open[1])dos_console_write(&c,1);
+        if(ah==1&&std_open[1])dos_output(1,&c,1);
         ALSET(r,c);return -1;
     case 6:
         if(LO(r->dx)==0xff){
             b=std_open[0]&&dos_char(0,1,&c);
             FLAG(r,DOS_ZF,!b);ALSET(r,b?c:0);
-        }else{c=LO(r->dx);if(std_open[1])dos_console_write(&c,1);ALSET(r,c);}
+        }else{c=LO(r->dx);if(std_open[1])dos_output(1,&c,1);ALSET(r,c);}
         return -1;
     case 0x0b:
         ALSET(r,std_open[0]&&dos_char(0,0,&c)?0xff:0);return -1;
@@ -90,10 +91,10 @@ static int console_input(struct dos_regs *r,u8 ah)
         if(!dos_guest_range(s,o,(u16)max+2)){error(r,87);return -1;}
         /* Count excludes CR; max includes it. Never overrun DOS buffer. */
         while(std_open[0]&&dos_char(1,1,&c)){
-            if(c==13){if(std_open[1])dos_console_write("\r\n",2);break;}
-            if(c==8){if(n){--n;if(std_open[1])dos_console_write("\b \b",3);}continue;}
+            if(c==13){if(std_open[1])dos_output(1,"\r\n",2);break;}
+            if(c==8){if(n){--n;if(std_open[1])dos_output(1,"\b \b",3);}continue;}
             if(!c){dos_char(1,1,&b);continue;}
-            if(n<max-1){wr8(s,o+2+n,c);++n;if(std_open[1])dos_console_write(&c,1);}
+            if(n<max-1){wr8(s,o+2+n,c);++n;if(std_open[1])dos_output(1,&c,1);}
         }
         wr8(s,o+1,n);wr8(s,o+2+n,13);return -1;
     default:error(r,1);return -1;
@@ -110,13 +111,13 @@ static int int21(struct dos_regs *r)
     case 0x01:case 0x06:case 0x07:case 0x08:case 0x0a:case 0x0b:
         return console_input(r,ah);
     case 0x02:
-        c=LO(r->dx);if(std_open[1])dos_console_write(&c,1);ALSET(r,c);break;
+        c=LO(r->dx);if(std_open[1])dos_output(1,&c,1);ALSET(r,c);break;
     case 0x09: /* $-terminated stdout string (original dos2elks) */
         if(!std_open[1]){e=6;break;}
         for(pos=0;pos<=65535UL-r->dx;pos++){
             if(!dos_guest_range(r->ds,(u16)(r->dx+pos),1)){e=87;break;}
             c=rd8(r->ds,(u16)(r->dx+pos));if(c=='$')break;
-            if(dos_console_write(&c,1)!=1){e=native_error();break;}
+            if(dos_output(1,&c,1)!=1){e=native_error();break;}
         }
         if(pos>65535UL-r->dx)e=87;
         ALSET(r,'$');break;
@@ -207,7 +208,7 @@ static int int21(struct dos_regs *r)
         if(r->bx<3){if(!std_open[r->bx])e=6;}else e=files_device_info(r->bx,&v);
         if(!e)sync();
         break;
-    default:e=1;if(dos_trace)fprintf(stderr,"dos2elks: unsupported INT 21 AH=%02x\n",ah);break;
+    default:e=1;if(dos_trace&&!dos_vga_active())fprintf(stderr,"dos2elks: unsupported INT 21 AH=%02x\n",ah);break;
     }
     if(e)error(r,e);
     return -1;
@@ -215,11 +216,16 @@ static int int21(struct dos_regs *r)
 int dos_interrupt(u16 vector,struct dos_regs *r)
 {
     u16 key;u8 ah=HI(r->ax);time_t t;struct tm *tm;struct timeval tv;u32 ticks,sec;
-    if(dos_trace)fprintf(stderr,"dos2elks: INT %02x AX=%04x\n",vector,r->ax);
+    if(dos_trace&&!dos_vga_active())fprintf(stderr,"dos2elks: INT %02x AX=%04x\n",vector,r->ax);
     switch(vector){
     case 0x20:return 0;
     case 0x21:return int21(r);
-    case 0x10:dos_video(r);break;
+    case 0x10:{
+        int v=dos_vga_interrupt(r);
+        if(v<0)return 125;
+        if(!v)dos_video(r);
+        break;
+    }
     case 0x16:
         switch(ah){
         case 0:case 0x10:r->ax=dos_key(1,1,&key)?key:0;break;

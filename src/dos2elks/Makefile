@@ -11,9 +11,9 @@ CFLAGS = $(NATIVE) $(INCLUDES) -DELKS=1 -DW16_COMPACT_LOG -Wall -Wextra -Wno-unu
 # Standard IA16 medium-model ELKS executable (<64K per text group).
 # ELKS toolchain's elf2elks must also be on PATH.
 LDFLAGS = $(NATIVE) -maout-heap=8192 -maout-stack=6144
-CORE = memory.c loader.c console.c services.c files_bridge.c
+CORE = memory.c loader.c console.c services.c files_bridge.c vga.c vga_hw.c
 LOCAL = main.c backend_w16.c backend_kernel.c $(CORE)
-OBJS = $(LOCAL:%.c=.native/%.o) .native/bios_hooks.o .native/w16-mem.o .native/w16-thunk.o .native/w16-int21.o .native/w16-int21-route.o
+OBJS = $(LOCAL:%.c=.native/%.o) .native/bios_hooks.o .native/vga_bios.o .native/w16-mem.o .native/w16-thunk.o .native/w16-int21.o .native/w16-int21-route.o
 CPM_CORE = cpm_memory.c cpm_loader.c cpm_services.c cpm_files.c console.c
 CPM_LOCAL = cpm2elks.c cpm_backend.c $(CPM_CORE)
 CPM_OBJS = $(CPM_LOCAL:%.c=.native/%.o) .native/cpm_hooks.o .native/w16-mem.o .native/w16-thunk.o
@@ -31,6 +31,9 @@ check-toolchain:
 	$(CC) $(CFLAGS) -c $< -o $@
 .native/files_bridge.o: ../files.c
 .native/backend_w16.o: ../int21.h
+.native/main.o .native/services.o .native/vga.o .native/vga_hw.o: vga.h
+.native/vga_bios.o: vga_bios.S | .native check-toolchain
+	$(CC) $(CFLAGS) -c $< -o $@
 .native/bios_hooks.o: bios_hooks.S | .native check-toolchain
 	$(CC) $(CFLAGS) -c $< -o $@
 .native/w16-mem.o: ../mem.c ../w16.h | .native check-toolchain
@@ -58,15 +61,19 @@ cpm-samples:
 cpm-test: cpm2elks-host tests/test-cpm cpm-samples
 	./tests/test-cpm tests/generated
 	$(PYTHON) tests/test_cpm_cli.py ./cpm2elks-host tests/generated
-host: dos2elks-host tests/test-core cpm2elks-host tests/test-cpm
-dos2elks-host: $(LOCAL) tests/host_memory.c dos.h ../files.c ../w16.h
+tests/test-vga: $(filter-out vga_hw.c,$(CORE)) tests/test_vga.c tests/host_memory.c dos.h vga.h ../files.c ../w16.h
+	$(HOSTCC) $(HOSTFLAGS) -o $@ $(filter-out vga_hw.c,$(CORE)) tests/test_vga.c tests/host_memory.c
+host: dos2elks-host tests/test-core cpm2elks-host tests/test-cpm tests/test-vga
+dos2elks-host: $(LOCAL) tests/host_memory.c dos.h vga.h ../files.c ../w16.h
 	$(HOSTCC) $(HOSTFLAGS) -o $@ $(LOCAL) tests/host_memory.c
-tests/test-core: $(CORE) tests/test_core.c tests/host_memory.c dos.h ../files.c ../w16.h
+tests/test-core: $(CORE) tests/test_core.c tests/host_memory.c dos.h vga.h ../files.c ../w16.h
 	$(HOSTCC) $(HOSTFLAGS) -o $@ $(CORE) tests/test_core.c tests/host_memory.c
 samples: cpm-samples
 	$(PYTHON) tests/make_samples.py tests/generated
+	$(PYTHON) tests/make_vga_samples.py tests/generated
 test: host samples cpm-test
 	./tests/test-core tests/generated
+	./tests/test-vga
 	$(PYTHON) tests/test_cli.py ./dos2elks-host tests/generated
 clean:
-	rm -rf .native dos2elks cpm2elks dos2elks-host cpm2elks-host tests/test-core tests/test-cpm tests/generated
+	rm -rf .native dos2elks cpm2elks dos2elks-host cpm2elks-host tests/test-core tests/test-cpm tests/test-vga tests/generated

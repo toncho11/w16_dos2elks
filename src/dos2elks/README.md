@@ -30,7 +30,7 @@ It has two backends:
 
 Early prototype that implements W16 backend for ELKS and uses previous work on a DOS API compatibility layer. 
 The kernel backend is not yet implemented. dos2elks with w16 backend supports COM and MZ EXE loading, DOS memory management, file 
-and directory operations, keyboard input and basic BIOS text-mode services. The CP/M-86 compatibility is 42 of 49 BDOS functions (86%).
+and directory operations, keyboard input, basic BIOS text-mode services and VGA support. Some DOS games should already be playable if they use only the DOS API. The CP/M-86 compatibility is 42 of 49 BDOS functions (86%).
 The project require testing. 
 
 ## Future kernel-assisted DOS compatibility
