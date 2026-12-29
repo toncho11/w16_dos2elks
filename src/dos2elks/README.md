@@ -10,7 +10,7 @@ and selected BIOS software interrupts are serviced in user space.
 It has two backends: 
 * an enhanced W16-based backend that requires no ELKS kernel modifications
 * a future kernel-based backend that requires the implementation of an interrupt trampoline in the ELKS kernel
-
+```
     DOS COM / MZ EXE
            |
            | native 8086, INT 21h / 20h / selected BIOS INTs
@@ -25,7 +25,7 @@ It has two backends:
 
     backend_kernel.c   (reserved future backend; currently ENOSYS)
     cpm2elks.c         (CP/M-86 support)
-
+```
 ## Status
 
 Early prototype that implements W16 backend for ELKS and uses previous work on a DOS API compatibility layer. 
