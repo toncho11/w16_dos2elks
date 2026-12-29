@@ -4,3 +4,5 @@
 /dos2elks-host
 /tests/test-core
 /tests/generated/
+/cpm2elks-host
+/tests/test-cpm

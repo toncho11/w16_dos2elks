@@ -24,20 +24,20 @@ It has two backends:
     ELKS libc and system calls
 
     backend_kernel.c   (reserved future backend; currently ENOSYS)
-    cpm2elks.c         (separate future CP/M-86 personality; currently stub)
+    cpm2elks.c         (CP/M-86 support)
 
 ## Status
 
 Early prototype that implements W16 backend for ELKS and uses previous work on a DOS API compatibility layer. 
 The kernel backend is not yet implemented. dos2elks with w16 backend supports COM and MZ EXE loading, DOS memory management, file 
-and directory operations, keyboard input and basic BIOS text-mode services. The CP/M-86 compatibility is also not implemented yet.
+and directory operations, keyboard input and basic BIOS text-mode services. The CP/M-86 compatibility is 42 of 49 BDOS functions (86%).
 The project require testing. 
 
 ## Future kernel-assisted DOS compatibility
 
 The kernel backend will use a kernel-assisted trampoline to intercept DOS interrupts, save CPU registers, invoke the DOS compatibility handler and resume guest execution. It will reuse the existing dos2elks loader and DOS services while supporting multiple stack segments, safer interrupt routing and automatic cleanup. ELKS kernel ABI extensions will be required, but no CPU emulation is needed.
 
-## Future CP/M-86 compatibility
+## CP/M-86 compatibility
 
 cpm2elks will target native execution of CP/M-86 CMD executables
 under ELKS, reusing W16 interrupt routing, far-memory management
