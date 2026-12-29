@@ -36,7 +36,7 @@ static void protect_hooks(void)
 int main(int argc,char **argv)
 {
     struct dos_image im;const char *why;const struct dos_backend *backend=&backend_w16;
-    int i,check=0,vga=1,rc=125;u16 kb=128;
+    int i,check=0,vga=-1,rc=125;u16 kb=128;
     for(i=1;i<argc;i++){
         if(!strcmp(argv[i],"--")){i++;break;}
         if(!strcmp(argv[i],"--help")){usage();return 0;}
@@ -53,7 +53,14 @@ int main(int argc,char **argv)
         if(argv[i][0]=='-'){usage();return 2;}break;
     }
     if(i==argc){usage();return 2;}
-    if(vga&&backend!=&backend_w16){fputs("dos2elks: --vga requires the w16 backend\n",stderr);return 2;}
+
+	/* Enable VGA by default for the W16 backend only. */
+	if(vga<0)vga=(backend==&backend_w16);
+
+	if(vga&&backend!=&backend_w16){
+		fputs("dos2elks: --vga requires the w16 backend\n",stderr);
+		return 2;
+	}
 #ifndef W16_HOST
     if(check&&!backend_w16.available()){
         fputs("dos2elks: native loader requires real-mode ELKS even for --check\n",stderr);

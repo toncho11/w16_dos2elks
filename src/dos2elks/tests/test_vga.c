@@ -4,8 +4,22 @@
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
-static u8 fb[64000],dac[256][3];
+static u8 fb[8][640*480],dac[256][3],attr[17],mask=255;
 static int mode=3,owned,deny,fail_mode,acquires,releases,sets,dac_sets;
+static int attr_sets,page,paging_mode,paging_number;
+static u16 cursor[8];
+static const struct {u16 mode,w,h,cols,rows,pages;} specs[]={
+    {0x0d,320,200,40,25,8},{0x0e,640,200,80,25,4},
+    {0x10,640,350,80,25,2},{0x12,640,480,80,30,1},
+    {0x13,320,200,40,25,1}
+};
+static unsigned spec(void)
+{
+    unsigned i;
+    for(i=0;i<sizeof(specs)/sizeof(specs[0]);i++)
+        if(specs[i].mode==mode)return i;
+    assert(0);return 0;
+}
 int vga_hw_acquire(void)
 {
     if(deny)return -1;
@@ -17,28 +31,66 @@ int vga_hw_release(void)
 }
 void W16_CDECL vga_hw_call(struct vga_regs *r)
 {
+    unsigned i,p;
+    u8 *pixel;
     if(r->ax==0x1a00){r->ax=0x001a;r->bx=8;return;}
+    if((r->ax>>8)==0x12&&(r->bx&255)==0x10){r->bx=3;return;}
     assert(owned);
     switch(r->ax>>8){
     case 0:
         ++sets;
-        if(!fail_mode||((r->ax&0x7f)==3))mode=r->ax&0x7f;
-        if(mode==0x13&&!(r->ax&0x80))memset(fb,0,sizeof(fb));
+        if(!fail_mode||((r->ax&0x7f)==3)){
+            mode=r->ax&0x7f;page=0;memset(cursor,0,sizeof(cursor));
+            if(!(r->ax&0x80))memset(fb,0,sizeof(fb));
+        }
         break;
-    case 0x0f:r->ax=(mode==3?0x5000:0x2800)|mode;r->bx=0;break;
-    case 0x0c:assert(mode==0x13&&r->cx<320&&r->dx<200);
-        fb[r->dx*320+r->cx]=r->ax&255;break;
-    case 0x0d:assert(mode==0x13&&r->cx<320&&r->dx<200);
-        r->ax=(r->ax&0xff00)|fb[r->dx*320+r->cx];break;
+    case 0x0f:
+        r->ax=((mode==3?80:specs[spec()].cols)<<8)|mode;
+        r->bx=page<<8;break;
+    case 0x05:
+        assert((r->ax&255)<specs[spec()].pages);
+        page=r->ax&255;break;
+    case 0x02:case 0x03:
+        i=spec();p=r->bx>>8;assert(p<specs[i].pages);
+        if((r->ax>>8)==2){
+            assert((r->dx>>8)<specs[i].rows&&(r->dx&255)<specs[i].cols);
+            cursor[p]=r->dx;
+        }else r->dx=cursor[p];
+        break;
+    case 0x09:case 0x0a:case 0x0e:
+        assert((r->bx>>8)<specs[spec()].pages);break;
+    case 0x0c:case 0x0d:
+        i=spec();p=r->bx>>8;
+        assert(p<specs[i].pages&&r->cx<specs[i].w&&r->dx<specs[i].h);
+        pixel=&fb[p][(unsigned)r->dx*specs[i].w+r->cx];
+        if((r->ax>>8)==0x0d)r->ax=(r->ax&0xff00)|*pixel;
+        else if(mode!=0x13&&(r->ax&0x80))*pixel^=r->ax&15;
+        else *pixel=r->ax&255;
+        break;
     case 0x10:
-        assert(mode==0x13&&r->bx<256);
-        if(r->ax==0x1010){
+        switch(r->ax){
+        case 0x1000:
+            assert(mode!=0x13&&(r->bx&255)<16&&(r->bx>>8)<64);
+            attr[r->bx&255]=r->bx>>8;++attr_sets;break;
+        case 0x1001:attr[16]=r->bx>>8;++attr_sets;break;
+        case 0x1007:
+            assert((r->bx&255)<16);r->bx=(r->bx&255)|((u16)attr[r->bx&255]<<8);break;
+        case 0x1008:r->bx=(u16)attr[16]<<8;break;
+        case 0x1010:
+            assert(r->bx<256);
             dac[r->bx][0]=r->dx>>8;dac[r->bx][1]=r->cx>>8;
-            dac[r->bx][2]=r->cx&255;++dac_sets;
-        }else if(r->ax==0x1015){
+            dac[r->bx][2]=r->cx&255;++dac_sets;break;
+        case 0x1015:
+            assert(r->bx<256);
             r->dx=(u16)dac[r->bx][0]<<8;
-            r->cx=((u16)dac[r->bx][1]<<8)|dac[r->bx][2];
-        }else assert(0);
+            r->cx=((u16)dac[r->bx][1]<<8)|dac[r->bx][2];break;
+        case 0x1013:
+            if(r->bx&255)paging_number=r->bx>>8;else paging_mode=r->bx>>8;break;
+        case 0x101a:r->bx=(paging_number<<8)|paging_mode;break;
+        case 0x1018:mask=r->bx&255;break;
+        case 0x1019:r->bx=mask;break;
+        default:assert(0);
+        }
         break;
     default:assert(0);
     }
@@ -51,7 +103,8 @@ int main(void)
 {
     struct dos_regs r;
     u16 psp,env;
-    u8 p[6]={1,2,3,61,62,63},q[6];
+    u8 p[6]={1,2,3,61,62,63},q[6],ap[17],aq[17];
+    unsigned j,k;
     int old;
     memset(&r,0,sizeof(r));
     assert(!dos_mem_start(0x1000,0x1000,0x1000,&psp,&env));
@@ -62,13 +115,14 @@ int main(void)
     assert(video(&r,0x0f00)<0&&r.ax==0x5003);
     dos_vga_enable();
     assert(video(&r,0x1a00)<0&&(r.ax&255)==0x1a&&!owned);
-    assert(video(&r,0x0012)<0&&(r.flags&DOS_CF)&&!owned);
+    r.bx=0x10;assert(video(&r,0x1200)<0&&r.bx==3&&!owned);
+    assert(video(&r,0x0011)<0&&(r.flags&DOS_CF)&&!owned);
     assert(video(&r,0x0013)<0&&owned&&dos_vga_active()&&mode==0x13);
     assert(video(&r,0x0f00)<0&&r.ax==0x2813);
     r.bx=0;r.cx=319;r.dx=199;
-    assert(video(&r,0x0c85)<0&&fb[63999]==0x85);
+    assert(video(&r,0x0c85)<0&&fb[0][63999]==0x85);
     assert(video(&r,0x0d00)<0&&(r.ax&255)==0x85);
-    r.cx=320;assert(video(&r,0x0c00)<0&&(r.flags&DOS_CF)&&fb[63999]==0x85);
+    r.cx=320;assert(video(&r,0x0c00)<0&&(r.flags&DOS_CF)&&fb[0][63999]==0x85);
     r.bx=1;r.cx=0x203f;r.dx=0x1000;
     assert(video(&r,0x1010)<0&&!(r.flags&DOS_CF));
     r.cx=r.dx=0;assert(video(&r,0x1015)<0&&r.cx==0x203f&&r.dx==0x1000);
@@ -82,7 +136,65 @@ int main(void)
     r.es=0;r.dx=0;assert(video(&r,0x1017)<0&&(r.flags&DOS_CF));
     r.es=psp;r.dx=0x300;p[5]=64;assert(!dos_guest_write(psp,0x300,p,6));
     assert(video(&r,0x1012)<0&&(r.flags&DOS_CF)&&dac_sets==old);
-    assert(video(&r,0x0093)<0&&acquires==1&&fb[63999]==0x85);
+    assert(video(&r,0x0093)<0&&acquires==1&&fb[0][63999]==0x85);
+    /* Switch between all standard modes without releasing the lock.
+     * Each mode has distinct pixel bounds and page capacity. */
+    for(j=0;j<4;j++){
+        assert(video(&r,specs[j].mode)<0&&!(r.flags&DOS_CF)&&owned&&acquires==1);
+        assert(video(&r,0x0f00)<0&&r.ax==((specs[j].cols<<8)|specs[j].mode));
+        r.bx=(specs[j].pages-1)<<8;
+        r.cx=specs[j].w-1;r.dx=specs[j].h-1;
+        assert(video(&r,0x0c05)<0&&!(r.flags&DOS_CF));
+        assert(video(&r,0x0c83)<0&&!(r.flags&DOS_CF)); /* XOR */
+        assert(video(&r,0x0d00)<0&&(r.ax&255)==6);
+        r.cx=specs[j].w;
+        assert(video(&r,0x0d00)<0&&(r.flags&DOS_CF));
+        r.cx=0;r.dx=specs[j].h;
+        assert(video(&r,0x0c00)<0&&(r.flags&DOS_CF));
+        r.dx=0;r.bx=specs[j].pages<<8;
+        assert(video(&r,0x0c00)<0&&(r.flags&DOS_CF));
+        r.bx=0;assert(video(&r,0x0c10)<0&&(r.flags&DOS_CF));
+        assert(video(&r,0x0500|specs[j].pages)<0&&(r.flags&DOS_CF));
+        assert(video(&r,0x0500|(specs[j].pages-1))<0&&!(r.flags&DOS_CF));
+        assert(video(&r,0x0f00)<0&&(r.bx>>8)==specs[j].pages-1);
+        r.bx=(specs[j].pages-1)<<8;
+        r.dx=((specs[j].rows-1)<<8)|(specs[j].cols-1);
+        assert(video(&r,0x0200)<0&&!(r.flags&DOS_CF));
+        assert(video(&r,0x0300)<0&&r.dx==(((specs[j].rows-1)<<8)|(specs[j].cols-1)));
+        r.dx=specs[j].rows<<8;assert(video(&r,0x0200)<0&&(r.flags&DOS_CF));
+        r.cx=specs[j].rows*specs[j].cols;
+        assert(video(&r,0x0941)<0&&!(r.flags&DOS_CF));
+        ++r.cx;assert(video(&r,0x0941)<0&&(r.flags&DOS_CF));
+        if(specs[j].pages>1){
+            r.bx=0;r.cx=specs[j].w-1;r.dx=specs[j].h-1;
+            assert(video(&r,0x0d00)<0&&(r.ax&255)==0); /* pages isolated */
+        }
+        assert(video(&r,0x0500)<0&&!(r.flags&DOS_CF));
+    }
+    /* Attribute palette single/block/overscan with guest range checks. */
+    for(k=0;k<17;k++)ap[k]=(u8)(k+16);
+    r.es=psp;r.dx=0x700;
+    assert(!dos_guest_write(psp,r.dx,ap,sizeof(ap)));
+    assert(video(&r,0x1002)<0&&!(r.flags&DOS_CF)&&attr_sets==17);
+    r.dx=0x800;
+    assert(video(&r,0x1009)<0&&!(r.flags&DOS_CF));
+    assert(!dos_guest_read(aq,psp,r.dx,sizeof(aq))&&!memcmp(ap,aq,sizeof(ap)));
+    r.bx=0x3f0f;assert(video(&r,0x1000)<0&&!(r.flags&DOS_CF));
+    r.bx=15;assert(video(&r,0x1007)<0&&r.bx==0x3f0f);
+    r.bx=0x2000;assert(video(&r,0x1001)<0&&!(r.flags&DOS_CF));
+    assert(video(&r,0x1008)<0&&r.bx==0x2000);
+    old=attr_sets;r.dx=0xfff0;
+    assert(video(&r,0x1002)<0&&(r.flags&DOS_CF)&&attr_sets==old);
+    r.es=0;r.dx=0;assert(video(&r,0x1009)<0&&(r.flags&DOS_CF));
+    r.es=psp;r.dx=0x700;ap[16]=64;
+    assert(!dos_guest_write(psp,r.dx,ap,sizeof(ap)));
+    assert(video(&r,0x1002)<0&&(r.flags&DOS_CF)&&attr_sets==old);
+    r.bx=0x4010;assert(video(&r,0x1000)<0&&(r.flags&DOS_CF)&&attr_sets==old);
+    r.bx=0x0100;assert(video(&r,0x1013)<0&&!(r.flags&DOS_CF));
+    r.bx=0x0e01;assert(video(&r,0x1013)<0&&!(r.flags&DOS_CF));
+    assert(video(&r,0x101a)<0&&r.bx==0x0e01);
+    r.bx=0x7f;assert(video(&r,0x1018)<0&&!(r.flags&DOS_CF));
+    assert(video(&r,0x1019)<0&&r.bx==0x7f);
     assert(video(&r,0x0003)<0&&!owned&&!dos_vga_active()&&releases==1);
     assert(video(&r,0x0013)<0&&owned);
     assert(!dos_vga_close()&&!owned&&mode==3&&releases==2);
@@ -92,9 +204,9 @@ int main(void)
     assert(!dos_vga_close());deny=0;
     /* Failed BIOS mode switch must still reset and release. */
     dos_vga_enable();fail_mode=1;old=releases;
-    assert(video(&r,0x0013)==125&&!owned&&mode==3&&releases==old+1);
+    assert(video(&r,0x0012)==125&&!owned&&mode==3&&releases==old+1);
     assert(dos_vga_error()&&!dos_vga_close());
     dos_services_close();dos_mem_release();
-    puts("PASS: VGA mode 13h lock/restore, pixels, DAC, guest buffer bounds, failure unwind (mock BIOS)");
+    puts("PASS: VGA 0D/0E/10/12/13h transitions, pixels/XOR, pages, cursors, DAC/attribute palettes, bounds and restore (mock BIOS)");
     return 0;
 }

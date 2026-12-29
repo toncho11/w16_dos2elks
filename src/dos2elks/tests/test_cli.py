@@ -14,7 +14,9 @@ p=subprocess.run([exe,str(folder/"HELLO.COM")],capture_output=True,text=True)
 assert p.returncode==2,p
 print("PASS: CLI accepts 4 valid guests, rejects 6 malformed guests; unavailable backends fail closed")
 
-for name in ("VGATEST.COM","VGA13.COM"):
+for name in ("VGATEST.COM","VGA13.COM","VGASW.COM",
+             "VGA0D.COM","VGA0DT.COM","VGA0E.COM","VGA0ET.COM",
+             "VGA10.COM","VGA10T.COM","VGA12.COM","VGA12T.COM"):
     p=subprocess.run([exe,"--vga","--check",str(folder/name)],capture_output=True,text=True)
     assert p.returncode==0,(name,p.stderr)
     p=subprocess.run([exe,"--vga",str(folder/name)],capture_output=True,text=True)
