@@ -5,6 +5,51 @@
 #include "dos.h"
 #include "../files.c"
 #include <time.h>
+#ifdef W16_HOST
+#include <sys/statvfs.h>
+/* Convert to 1 KiB blocks, saturating before multiplying. */
+static u32 blocks_1k(uint64_t n,uint64_t size)
+{
+    const u32 limit=65535UL*32;
+    if(!size)return 0;
+    if(n>(uint64_t)limit*1024/size)return limit;
+    return (u32)(n*size/1024);
+}
+#else
+#include <sys/mount.h>
+#endif
+
+/* DOS uses 16-bit cluster counts. Present conservative synthetic geometry
+ * (512-byte sectors, 1..32 KiB clusters) for the filesystem behind C:. */
+int dos_disk_space(u8 drive,u16 *sectors,u16 *available,u16 *bytes,u16 *total)
+{
+    u32 blocks,free_blocks;u16 spc=2;
+    if(drive!=0&&drive!=3)return -1;
+#ifdef W16_HOST
+    {
+        struct statvfs v;
+        if(statvfs(".",&v))return -1;
+        blocks=blocks_1k(v.f_blocks,v.f_frsize?v.f_frsize:v.f_bsize);
+        free_blocks=(v.f_flag&ST_RDONLY)?0:blocks_1k(v.f_bavail,v.f_frsize?v.f_frsize:v.f_bsize);
+    }
+#else
+    {
+        struct stat st;struct statfs v;
+        /* ELKS reports counts in 1 KiB blocks, even when f_bsize is 512. */
+        if(stat(".",&st)||ustatfs(st.st_dev,&v,0)||v.f_blocks<=0)return -1;
+        blocks=(u32)v.f_blocks;
+        free_blocks=(v.f_flags&MS_RDONLY)||v.f_bavail<0?0:(u32)v.f_bavail;
+    }
+#endif
+    if(!blocks)return -1;
+    if(free_blocks>blocks)free_blocks=blocks;
+    while(blocks>65535UL&&spc<64){blocks>>=1;free_blocks>>=1;spc<<=1;}
+    if(blocks>65535UL)blocks=65535UL;
+    if(free_blocks>blocks)free_blocks=blocks;
+    *sectors=spc;*bytes=512;*total=(u16)blocks;*available=(u16)free_blocks;
+    return 0;
+}
+
 
 u16 dos_file_open(u16 s,u16 o,u16 mode,u16 create,u16 *out)
 {

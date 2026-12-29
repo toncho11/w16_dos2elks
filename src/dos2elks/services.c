@@ -17,6 +17,7 @@
 static u16 dta_seg,dta_off;
 static u8 break_check;
 static u8 std_open[3];
+static u16 text_cells[80*25];
 static struct {u16 off,seg;u8 vec,used;} vectors[16];
 u16 dos_frame_ss,dos_frame_sp;
 int dos_trace;
@@ -25,9 +26,9 @@ void dos_services_init(u16 psp)
 {
     dta_seg=psp;dta_off=0x80;break_check=0;
     memset(vectors,0,sizeof(vectors));memset(std_open,1,sizeof(std_open));
-    files_reset_dos_error();
+    files_reset_dos_error();dos_text_init(text_cells);
 }
-void dos_services_close(void){dos_find_close();files_shutdown();}
+void dos_services_close(void){dos_text_init(0);dos_find_close();files_shutdown();}
 static void error(struct dos_regs *r,u16 e)
 {
     r->ax=e;FLAG(r,DOS_CF,1);files_record_dos_error(e,2);
@@ -66,6 +67,72 @@ static void psp_jft(u16 h,u8 v)
 static int filename(u16 s,u16 o)
 {
     char name[DOS_PATH];return !dos_guest_string(name,s,o,sizeof(name));
+}
+/* AH=29h parses a command-tail token, not a path and not a file open.
+ * Keep all writes transactional and never wrap a guest's 16-bit offset. */
+static int fcb_char(u16 seg,u32 pos)
+{
+    if(pos>0xffffUL||!dos_guest_range(seg,(u16)pos,1))return -1;
+    return rd8(seg,(u16)pos);
+}
+static int fcb_separator(int c)
+{
+    return (c>=0&&c<=32)||c==';'||c==','||c=='='||c=='+';
+}
+static int fcb_end(int c)
+{
+    return fcb_separator(c)||c==':'||c=='/'||c=='\\'||c=='"'||
+           c=='['||c==']'||c=='<'||c=='>'||c=='|'||c==127;
+}
+static u8 fcb_upper(int c){return c>='a'&&c<='z'?(u8)(c-'a'+'A'):(u8)c;}
+static void parse_fcb(struct dos_regs *r,u8 flags)
+{
+    u8 fcb[16],field,wild=0,invalid=0;
+    u32 pos=r->si;int c,next;unsigned n;
+    if(dos_guest_read(fcb,r->es,r->di,sizeof(fcb)))goto fail;
+    c=fcb_char(r->ds,pos);
+    /* Skip optional leading command separators, including spaces/tabs. */
+    if(flags&1)while(c==' '||c==9||c==';'||c==','||c=='='||c=='+')
+        c=fcb_char(r->ds,++pos);
+    while(c==' '||c==9)c=fcb_char(r->ds,++pos);
+    if(c<0)goto fail;
+    next=fcb_end(c)?0:fcb_char(r->ds,pos+1);
+    if(next==':'){
+        fcb[0]=(u8)(fcb_upper(c)-'A'+1);
+        if(fcb[0]!=3)invalid=1;
+        pos+=2;c=fcb_char(r->ds,pos);
+    }else if(!(flags&2))fcb[0]=0;
+    for(field=0;field<2;field++){
+        unsigned start=field?9:1,len=field?3:8;
+        if(field&&c=='.'){c=fcb_char(r->ds,++pos);
+            /* Explicit dot with no extension means clear it. */
+            memset(fcb+start,' ',len);
+        }else if(field||c=='.'||fcb_end(c)){
+            if(!(flags&(field?8:4)))memset(fcb+start,' ',len);
+            continue;
+        }
+        if(c<0)goto fail;
+        memset(fcb+start,' ',len);
+        n=0;
+        while(c>=0&&c!='.'&&!fcb_end(c)){
+            if(c=='*'){
+                wild=1;while(n<len)fcb[start+n++]='?';
+            }else{
+                if(c=='?')wild=1;
+                if(n<len)fcb[start+n++]=fcb_upper(c);
+            }
+            c=fcb_char(r->ds,++pos);
+        }
+        if(c<0)goto fail;
+    }
+    if(c<0||pos>0xffffUL)goto fail;
+    r->si=(u16)pos;
+    memset(fcb+12,0,4); /* current block and record size */
+    dos_guest_write(r->es,r->di,fcb,sizeof(fcb));
+    ALSET(r,invalid?0xff:wild);
+    return;
+fail:
+    ALSET(r,0xff);
 }
 static int console_input(struct dos_regs *r,u8 ah)
 {
@@ -140,6 +207,7 @@ static int int21(struct dos_regs *r)
         for(i=0;i<16&&vectors[i].used&&vectors[i].vec!=al;i++);
         r->bx=i<16&&vectors[i].used?vectors[i].off:0;
         r->es=i<16&&vectors[i].used?vectors[i].seg:0;break;
+    case 0x29:parse_fcb(r,al);break;
     case 0x2a:case 0x2c:
         gettimeofday(&tv,0);t=(time_t)tv.tv_sec;tm=localtime(&t);
         if(!tm){e=1;break;}
@@ -151,6 +219,9 @@ static int int21(struct dos_regs *r)
         if(al==0)r->dx=(r->dx&0xff00u)|break_check;
         else if(al==1)break_check=LO(r->dx)!=0;
         else e=1;
+        break;
+    case 0x36:
+        if(dos_disk_space(LO(r->dx),&r->ax,&r->bx,&r->cx,&r->dx))r->ax=0xffff;
         break;
     case 0x39:case 0x3a:e=dos_file_dir(r->ds,r->dx,ah==0x39);break;
     case 0x3b:

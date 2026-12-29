@@ -8,6 +8,7 @@
 #include <sys/stat.h>
 static void path(char *out,const char *dir,const char *name){sprintf(out,"%s/%s",dir,name);}
 static void call(struct dos_regs *r,u16 ax){r->ax=ax;assert(dos_interrupt(0x21,r)<0);}
+static void video(struct dos_regs *r,u16 ax){r->ax=ax;assert(dos_interrupt(0x10,r)<0);}
 static void good(struct dos_regs *r){assert(!(r->flags&DOS_CF));}
 static void bad(struct dos_regs *r,u16 err){assert((r->flags&DOS_CF)&&r->ax==err);}
 int main(int argc,char **argv)
@@ -75,6 +76,46 @@ int main(int argc,char **argv)
     fcopy_out(psp,0x300,"C:\\",4);r.dx=0x300;call(&r,0x3b00);good(&r);
     fcopy_out(psp,0x300,"DIR",4);call(&r,0x3a00);good(&r);
     fcopy_out(psp,0x300,"NEXT.TXT",9);call(&r,0x4100);good(&r);
+    /* AH=29h normal FCB: 8.3, drive, uppercase, exact SI and no overwrite. */
+    memset(buf,0x55,sizeof(buf));fcopy_out(psp,0x700,buf,37);
+    fcopy_out(psp,0x300,"  ,c:foo.txt;next",17);
+    r.ds=r.es=psp;r.si=0x300;r.di=0x700;call(&r,0x2901);good(&r);
+    assert((r.ax&255)==0&&r.si==0x30c);
+    fcopy_in(buf,psp,0x700,37);
+    assert(buf[0]==3&&!memcmp(buf+1,"FOO     TXT",11));
+    assert(!memcmp(buf+12,"\0\0\0\0",4)&&buf[16]==0x55&&buf[36]==0x55);
+    fcopy_out(psp,0x300,"a*.?x ",7);r.si=0x300;call(&r,0x2900);good(&r);
+    assert((r.ax&255)==1&&r.si==0x305);
+    fcopy_in(buf,psp,0x700,12);assert(!buf[0]&&!memcmp(buf+1,"A????????X ",11));
+    fcopy_out(psp,0x300,"C:KEEP.DAT",11);r.si=0x300;call(&r,0x2900);good(&r);
+    fcopy_out(psp,0x300,"other",6);r.si=0x300;call(&r,0x290a);good(&r);
+    fcopy_in(buf,psp,0x700,12);assert(buf[0]==3&&!memcmp(buf+1,"OTHER   DAT",11));
+    fcopy_out(psp,0x300,";A:FILE",8);r.si=0x300;call(&r,0x2901);good(&r);
+    assert((r.ax&255)==0xff&&r.si==0x307&&rd8(psp,0x700)==1);
+    /* Unmapped or wrapping pointers fail without a partial FCB write. */
+    wr8(psp,0xffff,'X');r.si=0xffff;call(&r,0x2900);
+    assert((r.ax&255)==0xff&&r.si==0xffff&&rd8(psp,0x700)==1);
+    r.si=0x300;r.di=0xfff8;call(&r,0x2900);
+    assert((r.ax&255)==0xff&&r.si==0x300);
+    /* AH=36h uses the real C: filesystem, never an invented free count. */
+    r.dx=3;call(&r,0x3600);good(&r);
+    assert(r.ax>=2&&r.ax<=64&&!(r.ax&(r.ax-1))&&r.cx==512&&r.dx&&r.bx<=r.dx);
+    r.dx=0;call(&r,0x3600);good(&r);assert(r.ax!=0xffff&&r.dx);
+    r.dx=1;call(&r,0x3600);good(&r);assert(r.ax==0xffff);
+    /* INT 10h/08 returns the cell, including the attribute, not AX=0800. */
+    r.bx=0;video(&r,0x0003);r.dx=0x0203;video(&r,0x0200);
+    video(&r,0x0800);good(&r);assert(r.ax==0x0720);
+    r.bx=0x1e;r.cx=2;video(&r,0x095a);
+    r.bx=0;video(&r,0x0800);good(&r);assert(r.ax==0x1e5a);
+    video(&r,0x0300);assert(r.dx==0x0203);
+    r.cx=1;video(&r,0x0a51);video(&r,0x0800);assert(r.ax==0x1e51);
+    r.dx=0x0204;video(&r,0x0200);video(&r,0x0800);assert(r.ax==0x1e5a);
+    r.bx=0x100;video(&r,0x0800);assert(r.flags&DOS_CF);
+    r.bx=0;video(&r,0x0003);
+    r.dx=0x184f;video(&r,0x0200);r.cx=2;r.bx=7;video(&r,0x0958);
+    video(&r,0x0800);good(&r);assert(r.ax==0x0758);
+    r.dx=0; r.bx=0;video(&r,0x0200);video(&r,0x0800);assert(r.ax==0x0720);
+    r.bx=0;video(&r,0x0003);
     /* DTA and register/error semantics, memory resize, allocation. */
     r.es=psp;r.bx=0x1000;call(&r,0x4a00);good(&r);
     r.bx=64;call(&r,0x4800);good(&r);first=r.ax;
@@ -96,6 +137,6 @@ int main(int argc,char **argv)
     r.ax=0x4c2a;assert(dos_interrupt(0x21,&r)==42);
     assert(dos_interrupt(0x20,&r)==0);
     dos_services_close();dos_mem_release();assert(!chdir("/"));assert(!rmdir(tmp));
-    puts("PASS: COM/MZ, relocations across 64K, MCBs, W16 files, DTA, keyboard flags, exit");
+    puts("PASS: COM/MZ, relocations across 64K, MCBs, W16 files, DTA, FCB parse, free disk space, BIOS text cells, keyboard flags, exit");
     return 0;
 }

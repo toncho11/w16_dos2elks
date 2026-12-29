@@ -207,7 +207,13 @@ int dos_vga_interrupt(struct dos_regs *r)
      * Both are read-only, pointer-free firmware queries. */
     if((ah==0x1a&&al==0)||(ah==0x12&&LO(r->bx)==0x10))
         return forward(r);
-    if(!current)return 0;
+    if(!current){
+        u16 cell;
+        if(ah==8&&!HI(r->bx)&&!vga_hw_text_cell(dos_text_cursor(),&cell)){
+            r->ax=cell;return success(r);
+        }
+        return 0;
+    }
     switch(ah){
     case 0x0f: /* Query actual mode, columns, active page. */
         forward(r);

@@ -7,6 +7,7 @@
 struct vga_regs { u16 ax,bx,cx,dx; };
 int vga_hw_acquire(void);
 int vga_hw_release(void);
+int vga_hw_text_cell(u16 position,u16 *cell);
 void W16_CDECL vga_hw_call(struct vga_regs *);
 
 void dos_vga_enable(void);

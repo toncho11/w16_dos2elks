@@ -14,6 +14,21 @@ static int tty_saved;
 static int pending,extended;
 static u16 keybuf;
 static u8 row,col;
+static u16 *text;
+static void text_fill(u16 first,u16 count,u16 cell)
+{
+    if(text)while(count--)text[first++]=cell;
+}
+void dos_text_init(u16 *cells)
+{
+    text=cells;row=col=0;text_fill(0,2000,0x0720);
+}
+u16 dos_text_cursor(void){return ((u16)row<<8)|col;}
+static void next_row(void)
+{
+    if(row<24){row++;return;}
+    if(text){memmove(text,text+80,1920*sizeof(*text));text_fill(1920,80,0x0720);}
+}
 
 static int byte_read(int block,int millis,u8 *c)
 {
@@ -127,8 +142,17 @@ int dos_console_write(const void *data,u16 n)
     const u8 *p=data;u16 i;u8 c;
     int sent=output(data,n);
     if(sent<=0)return sent;
-    for(i=0;i<(u16)sent;i++){c=p[i];if(c==13)col=0;else if(c==10){if(row<24)row++;}
-        else if(c==8){if(col)col--;}else if(c>=32&&! (c==127)){if(++col>=80){col=0;if(row<24)row++;}}}
+    for(i=0;i<(u16)sent;i++){
+        c=p[i];
+        if(c==13)col=0;
+        else if(c==10)next_row();
+        else if(c==8){if(col)col--;}
+        else if(c==9){col=(col+8)&~7;if(col>=80){col=0;next_row();}}
+        else if(c>=32&&c!=127){
+            text_fill((u16)row*80+col,1,0x0700|c);
+            if(++col>=80){col=0;next_row();}
+        }
+    }
     return sent;
 }
 static void cursor(u8 r,u8 c)
@@ -137,21 +161,51 @@ static void cursor(u8 r,u8 c)
     sprintf(cmd,"\033[%u;%uH",(unsigned)row+1,(unsigned)col+1);
     output(cmd,strlen(cmd));
 }
+/* ANSI approximates DOS color attributes on a compatible terminal. */
+static void text_attr(u8 attr)
+{
+    static const u8 ansi[]={0,4,2,6,1,5,3,7};
+    char cmd[24];
+    sprintf(cmd,"\033[0;%u;%u%s%sm",30u+ansi[attr&7],40u+ansi[(attr>>4)&7],
+        attr&8?";1":"",attr&128?";5":"");
+    output(cmd,strlen(cmd));
+}
 void dos_video(struct dos_regs *r)
 {
     u8 ah=r->ax>>8,al=r->ax,bh=r->bx>>8;
-    u8 oldrow=row,oldcol=col;u16 n;
+    u8 oldrow=row,oldcol=col,attr,previous=7;u16 n,pos,cell;
     switch(ah){
-    case 0x00:if(al==2||al==3){output("\033[2J\033[H",7);row=col=0;}break;
+    case 0x00:if(al==2||al==3){text_attr(7);output("\033[2J\033[H",7);row=col=0;text_fill(0,2000,0x0720);}break;
     case 0x01:break; /* cursor shape not represented */
     case 0x02:if(!bh)cursor(r->dx>>8,r->dx);break;
     case 0x03:r->dx=((u16)row<<8)|col;r->cx=0x0607;break;
     case 0x05:break; /* only page 0 */
     case 0x06:case 0x07:
-        if(!al&&!r->cx&&r->dx==0x184f){output("\033[2J",4);cursor(oldrow,oldcol);}break;
+        if(!al&&!r->cx&&r->dx==0x184f){
+            text_attr(bh);output("\033[2J",4);text_attr(7);
+            text_fill(0,2000,((u16)bh<<8)|' ');cursor(oldrow,oldcol);
+        }break;
+    case 0x08: /* Character and attribute at cursor on page zero. */
+        if(bh||!text){r->ax=0x8600;r->flags|=DOS_CF;}
+        else {r->ax=text[(u16)row*80+col];r->flags&=~DOS_CF;}
+        break;
     case 0x09:case 0x0a:
-        /* Approximation: no attributes, one visible page. */
-        if(!bh){n=r->cx;if(n>2000)n=2000;while(n--)dos_console_write(&al,1);cursor(oldrow,oldcol);}break;
+        /* BIOS repeat writes do not advance the logical cursor. */
+        if(!bh){
+            pos=(u16)row*80+col;n=r->cx;
+            if(n>2000-pos)n=2000-pos;
+            if(n)text_attr(7);
+            while(n--){
+                cell=text?text[pos]:0x0720;
+                attr=ah==9?(u8)r->bx:(u8)(cell>>8);
+                text_fill(pos,1,((u16)attr<<8)|al);
+                if(attr!=previous){text_attr(attr);previous=attr;}
+                output(&al,1);
+                ++pos;
+            }
+            if(previous!=7)text_attr(7);
+            cursor(oldrow,oldcol);
+        }break;
     case 0x0e:dos_console_write(&al,1);break;
     case 0x0f:r->ax=0x5003;r->bx&=0xff;break;
     default:break;

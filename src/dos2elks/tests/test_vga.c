@@ -20,6 +20,13 @@ static unsigned spec(void)
         if(specs[i].mode==mode)return i;
     assert(0);return 0;
 }
+static int text_read;
+int vga_hw_text_cell(u16 position,u16 *cell)
+{
+    if(!text_read)return -1;
+    assert(!owned&&mode==3&&position==0x0304);
+    *cell=0x1e58;return 0;
+}
 int vga_hw_acquire(void)
 {
     if(deny)return -1;
@@ -114,6 +121,9 @@ int main(void)
     assert(video(&r,0x0013)<0&&!owned&&mode==3);
     assert(video(&r,0x0f00)<0&&r.ax==0x5003);
     dos_vga_enable();
+    r.bx=0;r.dx=0x0304;assert(video(&r,0x0200)<0);
+    text_read=1;assert(video(&r,0x0800)<0&&r.ax==0x1e58&&!(r.flags&DOS_CF));
+    text_read=0;assert(video(&r,0x0800)<0&&r.ax==0x0720);
     assert(video(&r,0x1a00)<0&&(r.ax&255)==0x1a&&!owned);
     r.bx=0x10;assert(video(&r,0x1200)<0&&r.bx==3&&!owned);
     assert(video(&r,0x0011)<0&&(r.flags&DOS_CF)&&!owned);
@@ -207,6 +217,6 @@ int main(void)
     assert(video(&r,0x0012)==125&&!owned&&mode==3&&releases==old+1);
     assert(dos_vga_error()&&!dos_vga_close());
     dos_services_close();dos_mem_release();
-    puts("PASS: VGA 0D/0E/10/12/13h transitions, pixels/XOR, pages, cursors, DAC/attribute palettes, bounds and restore (mock BIOS)");
+    puts("PASS: VGA 0D/0E/10/12/13h transitions, pixels/XOR, pages, text-cell read, cursors, DAC/attribute palettes, bounds and restore (mock BIOS)");
     return 0;
 }
