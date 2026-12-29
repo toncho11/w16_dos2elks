@@ -26,6 +26,9 @@ samples:
 	sh test/idstretch/build.sh
 	sh test/nativeovl/build.sh
 	sh test/metarec/build.sh
+	sh test/metabit/build.sh
+	sh test/clipview/build.sh
+	sh test/delayclp/build.sh
 	sh test/coldovl/build.sh
 	sh test/assetovl/build.sh
 	sh test/docovl/build.sh
@@ -53,9 +56,13 @@ test: test-input host samples
 	./src/w16host test/idstretch/IDSTR.EXE
 	./src/w16host test/nativeovl/OVLTEST.EXE
 	./src/w16host test/metarec/METATEST.EXE
+	./src/w16host test/metabit/METABIT.EXE
+	./src/w16host test/clipview/CLIPVIEW.EXE
+	./src/w16host test/delayclp/DELAYCLP.EXE
 	./src/w16host test/coldovl/COLDTEST.EXE
 	./src/w16host test/assetovl/ASSETQA.EXE
 	./src/w16host test/docovl/DOCQA.EXE
+	python3 tests/censustest.py
 	python3 tests/apiprofiletest.py
 	python3 tests/smallprofiletest.py
 	python3 tests/winminecputest.py
@@ -91,9 +98,11 @@ test: test-input host samples
 	python3 tests/displayictest.py
 	python3 tests/ansistrtest.py
 	python3 tests/recttest.py
+	python3 tests/adjustrecttest.py
 	python3 tests/invertrecttest.py
 	python3 tests/focusrecttest.py
 	python3 tests/globaltest.py
+	python3 tests/metabitstest.py
 	python3 tests/clipboardtest.py
 	python3 tests/clipboardgditest.py
 	python3 tests/scrolltest.py
@@ -122,6 +131,7 @@ test: test-input host samples
 	python3 tests/ovaltest.py
 	python3 tests/polygonapitest.py
 	python3 tests/dcstacktest.py
+	python3 tests/owndccliptest.py
 	python3 tests/lazydcstacktest.py
 	python3 tests/palettetest.py
 	python3 tests/devicecapstest.py

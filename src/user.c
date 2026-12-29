@@ -858,6 +858,7 @@ static u32 list_message(struct wnd *w,u16 msg,u16 wp,u32 lp);
 #define DBLCLICK_DEFAULT 500
 #define DBLCLICK_SIZE 4
 #define CS_DBLCLKS 0x0008
+#define CS_OWNDC   0x0020
 static u16 double_time=DBLCLICK_DEFAULT, click_seq;
 static struct {u32 time;u16 hwnd,seq,msg;GR_WINDOW_ID frame;int x,y;u8 released;} last_click;
 
@@ -1288,6 +1289,16 @@ u32 u_GetClientRect(u16 ss, u16 ap)
     return 0;
 }
 
+/* Only a registered CS_OWNDC class has a persistent client DC.
+ * Non-client, desktop and standard-control DCs retain the common path. */
+static u16 window_dc(struct wnd *w,int paint)
+{
+    if(w&&!w->ctl&&w->cls>=0&&w->cls<MAXCLASS&&classes[w->cls].used&&
+       (classes[w->cls].style&CS_OWNDC))
+        return dc_create_owned(w,paint);
+    return dc_create(w,paint);
+}
+
 /* BeginPaint(hwnd, lpPaint) */
 u32 u_BeginPaint(u16 ss, u16 ap)
 {
@@ -1296,7 +1307,7 @@ u32 u_BeginPaint(u16 ss, u16 ap)
     int l, t, r, b;
     if (!w)
         return 0;
-    hdc = dc_create(w, 1);
+    hdc = window_dc(w, 1);
     if (!hdc)
         return 0;
     caret_paint(w->hwnd,1);
@@ -1305,14 +1316,19 @@ u32 u_BeginPaint(u16 ss, u16 ap)
     l = w->ul; t = w->ut; r = w->ur; b = w->ub;
 #if W16_RM_CLIP
     if(!dc_clip_paint(dc_get(hdc),l,t,r,b)){
-        dc_release(hdc);
+        dc_finish_paint(hdc);
         caret_paint(w->hwnd,0);
         return 0;
     }
 #endif
     if (w->erase) {
+        int owned=dc_get(hdc)->owned;
+        u16 hwnd=w->hwnd;u32 order=w->order;
         w->erase = 0;
         ferase = win_send(w, WM_ERASEBKGND, hdc, 0) ? 0 : 1;
+        /* The erase callback may destroy the private window and its DC.
+         * Do not hand the caller a recycled DC/window slot. */
+        if(owned&&(win_get(hwnd)!=w||w->order!=order))return 0;
     }
     w->invalid = 0;
     fzero(seg, off, 32);
@@ -1327,7 +1343,9 @@ u32 u_EndPaint(u16 ss, u16 ap)
 {
     u16 hdc = rd16(AW(2), AW(0));
     struct wnd *w = win_get(AW(4));
-    dc_release(hdc);
+    struct dc *d=dc_get(hdc);
+    if(d&&d->owned&&(!w||d->w!=w||!d->paint))return 0;
+    dc_finish_paint(hdc);
     if (w) {
         caret_paint(w->hwnd,0);
         paint_done(w);
@@ -1570,6 +1588,11 @@ u32 u_CreateWindow(u16 ss, u16 ap)
             wd = scr_w >= 640 ? scr_w - (x > 0 ? x : 0) : scr_w - 32;
             h = scr_h - 32;
         }
+        /* Some pre-3.0 applications request a full-height main window
+         * at the origin with width zero. Keep other minimum sizes intact. */
+        if (!wd && !x && !y && h == scr_h && !parent && !(style & WS_POPUP) &&
+            w16_mod && w16_mod->expver < 0x0300)
+            wd = scr_w;
         if (wd < 40) wd = 40;
         if (h < 30) h = 30;
     }
@@ -1636,6 +1659,7 @@ u32 u_CreateWindow(u16 ss, u16 ap)
     }
     if (r == 0xFFFFFFFFul) {
         vlog("w16: WM_CREATE returned -1; window destroyed\n");
+        dc_destroy_owned(w);
         GrDestroyWindow(w->frame);
         free(w->extra); w->extra=0;
         w->used = 0;
@@ -2102,6 +2126,7 @@ static void destroy_window(struct wnd *w)
     if (w->active)                      /* already being destroyed (re-entered from WM_DESTROY) */
         return;
     w->active = 1;
+    clipboard_owner_destroying(hwnd); /* owner is live until WM_RENDERALLFORMATS completes */
     mdi_release(w);
     vlog("w16: DestroyWindow %04x\n", hwnd);
     win_send(w, WM_DESTROY, 0, 0);
@@ -2112,6 +2137,7 @@ static void destroy_window(struct wnd *w)
             else destroy_window(&wins[i]);
         }
     win_send(w, WM_NCDESTROY, 0, 0);
+    dc_destroy_owned(w);
     caret_destroy(hwnd);
     menu_close_for(hwnd);
     menu_release_system(w);
@@ -2802,6 +2828,26 @@ static int valid_coords(u16 seg, u16 off, u16 bytes)
            ((u32)seg << 4) + off + bytes <= 0x100000UL;
 }
 
+/* Win16 void AdjustWindowRect(RECT FAR *, DWORD style, BOOL menu).
+ * Use the same frame and one-row menu insets as CreateWindow. Like Win3,
+ * scroll styles do not add space here; callers account for those separately.
+ * Inverted and signed WORD coordinates retain Win3 modular arithmetic. */
+u32 u_AdjustWindowRect(u16 ss,u16 ap)
+{
+    u16 off,seg,b,top;
+    u32 style;
+    if(ap>0xfff6u)return 0;
+    off=AW(6);seg=AW(8);
+    if(!valid_coords(seg,off,8))return 0;
+    style=AL(2);b=border_of(style);
+    top=b+((style&WS_CAPTION)==WS_CAPTION?CAPH+1:0)+(AW(0)?MENUH:0);
+    wr16(seg,off,(u16)(rd16(seg,off)-b));
+    wr16(seg,off+2,(u16)(rd16(seg,off+2)-top));
+    wr16(seg,off+4,(u16)(rd16(seg,off+4)+b));
+    wr16(seg,off+6,(u16)(rd16(seg,off+6)+b));
+    return 0; /* void Pascal */
+}
+
 /* Convert POINT in place using the entire parent-client origin chain. */
 static u32 convert_point(u16 ss, u16 ap, int to_screen)
 {
@@ -2994,18 +3040,18 @@ u32 u_GetUpdateRect(u16 ss,u16 ap)
         wr16(seg,off,dirty?w->ul:0);wr16(seg,off+2,dirty?w->ut:0);
         wr16(seg,off+4,dirty?w->ur:0);wr16(seg,off+6,dirty?w->ub:0);
     }
-    if(dirty&&AW(0)&&w->erase&&(dc=dc_create(w,1))) {
-        u32 order=w->order;
+    if(dirty&&AW(0)&&w->erase&&(dc=window_dc(w,1))) {
+        u32 order=w->order;int owned=dc_get(dc)->owned;
 #if W16_RM_CLIP
         if(!dc_clip_paint(dc_get(dc),w->ul,w->ut,w->ur,w->ub)){
-            dc_release(dc);
+            dc_finish_paint(dc);
             return dirty;
         }
 #endif
         w->erase=0;
         if(!win_send(w,WM_ERASEBKGND,dc,0)&&win_get(h)==w&&
            w->order==order&&w->invalid)w->erase=1;
-        dc_release(dc);
+        if(!owned||(win_get(h)==w&&w->order==order))dc_finish_paint(dc);
     }
     return dirty;
 }
@@ -3102,7 +3148,7 @@ u32 u_GetDC(u16 ss, u16 ap)
     struct wnd *w = win_get(hwnd);
     if (hwnd && hwnd!=DESKTOP_HWND && !w)
         return 0;
-    return dc_create(w, 0);
+    return window_dc(w, 0);
 }
 
 /* ReleaseDC(hWnd, hDC) */
@@ -3111,7 +3157,9 @@ u32 u_ReleaseDC(u16 ss, u16 ap)
     struct dc *d;
     if(ap>0xfffcu)return 0;
     d=dc_get(AW(0));
-    if(!d||d->paint)return 0;
+    if(!d)return 0;
+    if(d->owned)return d->w&&d->w->hwnd==AW(2);
+    if(d->paint)return 0;
     d->screen_measure=!AW(2)&&!d->w;
     dc_release(d->hdc);
     return 1;
@@ -4159,6 +4207,7 @@ static u16 run_dialog(struct dlg_tmpl *tmpl, struct dlg_stream *stream, const ch
     win_send(d, WM_DESTROY, 0, 0);
     if(win_get(hwnd)!=d||d->order!=dialog_order)goto restore_focus;
     menu_release_system(d);
+    dc_destroy_owned(d);
     GrDestroyWindow(d->frame);
     purge(d->hwnd);
     free_controls(d->hwnd);
@@ -4621,6 +4670,7 @@ static int list_directory(struct wnd *w,char *spec,u16 flags,int change)
     if(!pattern[0])strcpy(pattern,"*.*");
     if(files_directory(dir,path,change))return -1;
     strcpy(spec,pattern);
+    if(!w)return 0; /* DlgDirList: zero list ID changes path only. */
     if((flags&0x10)&&strcmp(path,".")&&filelist_add(w->list,"[..]",1)<0)return -2;
     if((flags&0x4000)&&filelist_add(w->list,"[-c-]",1)<0)return -2;
     return filelist_scan(w->list,path,pattern,flags);
@@ -4668,11 +4718,13 @@ static u32 list_message(struct wnd *w,u16 msg,u16 wp,u32 lp)
 u32 u_DlgDirList(u16 ss,u16 ap)
 {
     u16 flags=AW(0),label=AW(2),id=AW(4),off=AW(6),seg=AW(8),dlg=AW(10);
-    struct wnd *w=find_ctl(dlg,id),*t=find_ctl(dlg,label);char spec[124],path[128];
-    if(!w||!w->list||!seg||(u32)off+sizeof(spec)>65536UL||((u32)seg<<4)+off+sizeof(spec)>0x100000UL)return 0;
-    fstrncpy_in(spec,seg,off,sizeof(spec));filelist_clear(w->list);
-    if(list_directory(w,spec,flags,1)<0){filelist_clear(w->list);paint_control(w);return 0;}
-    fcopy_out(seg,off,spec,strlen(spec)+1);paint_control(w);
+    struct wnd *w=id?find_ctl(dlg,id):0,*t=label?find_ctl(dlg,label):0;char spec[124],path[128];
+    if((id?(!w||!w->list):!win_get(dlg))||!seg||(u32)off+sizeof(spec)>65536UL||((u32)seg<<4)+off+sizeof(spec)>0x100000UL)return 0;
+    fstrncpy_in(spec,seg,off,sizeof(spec));
+    if(!id&&!spec[0])return 0;
+    if(w)filelist_clear(w->list);
+    if(list_directory(w,spec,flags,1)<0){if(w){filelist_clear(w->list);paint_control(w);}return 0;}
+    fcopy_out(seg,off,spec,strlen(spec)+1);if(w)paint_control(w);
     if(t){files_directory_label(path);strncpy(t->title,path,100-1);t->title[100-1]=0;paint_control(t);}
     return 1;
 }

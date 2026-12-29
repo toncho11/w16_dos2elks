@@ -556,6 +556,28 @@ static u16 old_arrow_bitmap(u16 id)
  }
  BITMAP(i).used=1;return BBASE+2*i;
 }
+/* Early Windows RT_BITMAP: type 2 followed by a 14-byte BITMAP and
+ * top-down, word-aligned scan lines. Only handle small, inline 1bpp data.
+ * The packed rows already match our owned device bitmap storage. */
+static u16 load_mono_ddb(struct resource *r)
+{
+ u16 hdr[8],width,height,stride,y;
+ u8 row[32];
+ int i;
+ if(!read_bitmap(r,0,hdr,sizeof hdr) || hdr[0]!=2 || hdr[1] ||
+    hdr[5]!=0x0101 || hdr[6] || hdr[7])return 0;
+ width=hdr[2];height=hdr[3];stride=hdr[4];
+ if(!width || width>sizeof(row)*8 || !height || height>200 ||
+    stride!=((width+15)/16)*2 || sizeof hdr+(u32)stride*height>r->len)return 0;
+ i=allocate_bitmap(width,height,1);if(i<0)return 0;
+ for(y=0;y<height;y++){
+  if(!read_bitmap(r,sizeof hdr+y*stride,row,stride)){release_bitmap(i);return 0;}
+  bitmap_write(&BITMAP(i),y*stride,row,stride);
+ }
+ BITMAP(i).used=1;
+ return BBASE+2*i;
+}
+
 u32 u_LoadBitmap(u16 ss,u16 ap)
 {
  struct resource r;struct dib_info d;char name[34];u16 id,x,y,n,j,bpp;u8 pixels[32];int i;
@@ -569,11 +591,10 @@ u32 u_LoadBitmap(u16 ss,u16 ap)
  if(ne_res_find(r.module,2,name[0]?name:0,id,&r.off,&r.len))return 0;
  if(!dib_open(&d,read_bitmap,&r,r.len)){
 #if W16_RM_RLE4
-  if(!dib_rle4_open(&d,read_bitmap,&r,r.len))return 0;
-  rle=1;
-#else
-  return 0;
+  if(dib_rle4_open(&d,read_bitmap,&r,r.len))rle=1;
+  else
 #endif
+   return load_mono_ddb(&r);
  }
  bpp=d.bpp;
  if(bpp==1){
@@ -974,6 +995,11 @@ void bitmap_menu_draw(u16 h,GR_WINDOW_ID wid,int x,int y,int width,int height,GR
  }
 }
 
+/* Shared checked display scaling for ordinary memory-source raster copies. */
+static u32 __attribute__((noinline,noclone))
+display_scaled_copy(struct dc*d,int m,long dx,long dy,long dw,long dh,
+                               long sx,long sy,long sw,long sh);
+
 u32 g_BitBlt(u16 ss,u16 ap)
 {
  struct dc*d=dc_get(AW(18));int m=di(AW(8)),dm=di(AW(18)),db=-1,b,row,col,end,bit;struct bitmap*s;long dx=(i16)AW(16),dy=(i16)AW(14),w=(i16)AW(12),h=(i16)AW(10),sx=(i16)AW(6),sy=(i16)AW(4);int dw,dh;GR_SCREEN_INFO screen;GR_GC_INFO old;u32 rop=AL(0);
@@ -988,6 +1014,17 @@ u32 g_BitBlt(u16 ss,u16 ap)
   if(!(dm>=0?memory_point(dm,&ax,&ay):gdi_map_point(d,&ax,&ay)))return 0;
   if(m>=0){if(!memory_point(m,&bx,&by))return 0;}
   else if(!src||!gdi_map_point(src,&bx,&by))return 0;
+  /* A positive anisotropic destination changes BitBlt's pixel extent,
+   * even though the source memory DC is MM_TEXT. Reuse StretchBlt's
+   * checked sampling path for the supported ordinary SRCCOPY case. */
+  if(d&&m>=0&&rop==0x00cc0020UL&&d->mapmode==8){
+   long ex=dx+w,ey=dy+h;int rx,ry;
+   if(ex>32767L||ey>32767L)return 0;
+   rx=(int)ex;ry=(int)ey;
+   if(!gdi_map_point(d,&rx,&ry)||rx<=ax||ry<=ay)return 0;
+   if((long)rx-ax!=w||(long)ry-ay!=h)
+    return display_scaled_copy(d,m,ax,ay,(long)rx-ax,(long)ry-ay,bx,by,w,h);
+  }
   dx=ax;dy=ay;sx=bx;sy=by;
   if(m<0)return dm>=0&&rop==0x00cc0020UL?capture_copy(src,dm,dx,dy,sx,sy,w,h):0;
  }
@@ -1200,9 +1237,9 @@ u32 g_SetStretchBltMode(u16 ss,u16 ap)
  return old;
 }
 
-/* Bounded memory-to-display scaling. COLORONCOLOR uses nearest-neighbour
- * sampling; BLACKONWHITE supports the exact vertical row pair below. Destination
- * clipping preserves the sampling phase. Other stretch paths fail before drawing. */
+/* Bounded memory-to-display scaling. Positive nonshrinking modes replicate
+ * source pixels; COLORONCOLOR also supports nearest-neighbour reduction,
+ * and BLACKONWHITE the exact vertical row pair below. Clipping preserves phase. */
 /* BLACKONWHITE for the observed 2:1 vertical reduction combines both rows.
  * The source is an owned 1/4bpp DDB: combine its stored pixel bits before RGB expansion. */
 static u8 stretch_index(struct bitmap *s,u16 x,u16 y,int pair)
@@ -1376,13 +1413,57 @@ static int memory_stretch_signed(int dm,int sm,int dx,int dy,int sx,int sy,
  return 1;
 }
 #endif
+static void display_scale_rows(struct dc*d,struct bitmap*s,
+                               long dx,long dy,long dw,long dh,long sx,long sy,
+                               long sw,long sh,long left,long top,long right,long bottom,
+                               int pair)
+{
+ int x,y,end;
+ for(y=(int)top;y<bottom;y++){
+  u16 yy=(u16)(sy+((long)y-dy)*sh/dh);
+  for(x=(int)left;x<right;x=end){
+   u8 index=stretch_index(s,(u16)(sx+((long)x-dx)*sw/dw),yy,pair);u32 rgb;
+   for(end=x+1;end<right;end++)
+    if(stretch_index(s,(u16)(sx+((long)end-dx)*sw/dw),yy,pair)!=index)break;
+   rgb=s->bpp==1?(index?d->bkcolor:d->textcolor):bitmap_rgb(s,index);
+   GrSetGCForeground(d->gc,rgb_to_gr(rgb));
+   GrFillRect(d->wid,d->gc,x,y,end-x,1);
+  }
+ }
+}
+
+/* Positive mapped BitBlt copies the source device rectangle into the
+ * transformed destination device extent. Validate full source bounds
+ * and clip in device coordinates before writing any pixels. */
+static u32 __attribute__((noinline,noclone))
+display_scaled_copy(struct dc*d,int m,long dx,long dy,long dw,long dh,
+                               long sx,long sy,long sw,long sh)
+{
+ int b,limitx,limity;long left,top,right,bottom;
+ struct bitmap*s;GR_SCREEN_INFO si;GR_GC_INFO old;
+ if(!d||m<0||(b=bi(memory[m].bitmap))<0||
+    d->stretchmode<1||d->stretchmode>3||dw<=0||dh<=0||sw<=0||sh<=0)return 0;
+ if((dw<sw||dh<sh)&&d->stretchmode!=3)return 0;
+ s=&BITMAP(b);
+ if(sx<0||sy<0||sx+sw>s->w||sy+sh>s->h)return 0;
+ if(d->w){limitx=d->w->cw;limity=d->w->ch;}
+ else{GrGetScreenInfo(&si);limitx=si.cols;limity=si.rows;}
+ left=dx<0?0:dx;top=dy<0?0:dy;right=dx+dw;bottom=dy+dh;
+ if(right>limitx)right=limitx;if(bottom>limity)bottom=limity;
+ if(left>=right||top>=bottom)return 1;
+ GrGetGCInfo(d->gc,&old);GrSetGCMode(d->gc,GR_MODE_COPY);
+ display_scale_rows(d,s,dx,dy,dw,dh,sx,sy,sw,sh,left,top,right,bottom,0);
+ restore_bitmap_fg(d,&old);GrSetGCMode(d->gc,old.mode);
+ return 1;
+}
+
 u32 g_StretchBlt(u16 ss,u16 ap)
 {
- struct dc*d=dc_get(AW(22));int m=di(AW(12)),dm=di(AW(22)),b,x,y,end,limitx,limity,pair;u32 rop=AL(0);
+ struct dc*d=dc_get(AW(22));int m=di(AW(12)),dm=di(AW(22)),b,limitx,limity,pair;u32 rop=AL(0);
  long dx=(i16)AW(20),dy=(i16)AW(18),dw=(i16)AW(16),dh=(i16)AW(14);
  long sx=(i16)AW(10),sy=(i16)AW(8),sw=(i16)AW(6),sh=(i16)AW(4),left,top,right,bottom;
  struct bitmap*s;GR_SCREEN_INFO si;GR_GC_INFO old;
- int ax,ay,bx,by;
+ int ax,ay,bx,by,srcx,srcy;
  if(dm>=0){
 #if W16_RM_RESOURCE_BITMAPS
   if(ap>0xffe8u||dw<=0||dh<=0||(rop!=0x00cc0020UL&&rop!=0x00330008UL)
@@ -1401,17 +1482,20 @@ u32 g_StretchBlt(u16 ss,u16 ap)
 #endif
     )||dw<=0||dh<=0||sw<=0||sh<=0)return 0;
  pair=d->stretchmode==1;
- if(d->stretchmode!=3&&!pair)return 0;
+ if(d->stretchmode<1||d->stretchmode>3)return 0;
  /* Logical destination extents are transformed without losing the source phase.
   * Mirrored destination extents remain explicitly unsupported here. */
  if(dx+dw>32767L||dy+dh>32767L)return 0;
  ax=(int)dx;ay=(int)dy;bx=(int)(dx+dw);by=(int)(dy+dh);
- if(!gdi_map_point(d,&ax,&ay)||!gdi_map_point(d,&bx,&by))return 0;
+ srcx=(int)sx;srcy=(int)sy;
+ if(!gdi_map_point(d,&ax,&ay)||!gdi_map_point(d,&bx,&by)||
+    !memory_point(m,&srcx,&srcy))return 0;
+ sx=srcx;sy=srcy;
  dx=ax;dy=ay;dw=(long)bx-ax;dh=(long)by-ay;
  if(dw<=0||dh<=0)return 0;
-#if W16_RM_RESOURCE_BITMAPS
- if(pair&&dw>=sw&&dh>=sh)pair=0;
-#endif
+ /* For positive enlargement no source rows or columns are discarded. */
+ if(dw>=sw&&dh>=sh)pair=0;
+ else if(d->stretchmode==2)return 0;
  if(pair&&(dw!=sw||sh!=2*dh))return 0;
  s=&BITMAP(b);
  if(sx<0||sy<0||sx+sw>s->w||sy+sh>s->h)return 0;
@@ -1440,17 +1524,7 @@ u32 g_StretchBlt(u16 ss,u16 ap)
 #endif
     stretch_pair_bitmap(s,d,&old,(int)(sx+left-dx),(int)(sy+2*(top-dy)),
                       (int)left,(int)top,(int)(right-left),(int)(bottom-top)))goto restore;
- for(y=(int)top;y<bottom;y++){
-  u16 yy=(u16)(sy+((long)y-dy)*sh/dh);
-  for(x=(int)left;x<right;x=end){
-   u8 index=stretch_index(s,(u16)(sx+((long)x-dx)*sw/dw),yy,pair);u32 rgb;
-   for(end=x+1;end<right;end++)
-    if(stretch_index(s,(u16)(sx+((long)end-dx)*sw/dw),yy,pair)!=index)break;
-   rgb=s->bpp==1?(index?d->bkcolor:d->textcolor):bitmap_rgb(s,index);
-   GrSetGCForeground(d->gc,rgb_to_gr(rgb));
-   GrFillRect(d->wid,d->gc,x,y,end-x,1);
-  }
- }
+ display_scale_rows(d,s,dx,dy,dw,dh,sx,sy,sw,sh,left,top,right,bottom,pair);
 restore:
  restore_bitmap_fg(d,&old);GrSetGCMode(d->gc,old.mode);
  return 1;
