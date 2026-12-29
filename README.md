@@ -1,6 +1,6 @@
 # dos2elks 
 
-An xperimental native DOS API compatibility layer for ELKS
+An experimental native DOS API compatibility layer for ELKS
 
 The project targets:
 
