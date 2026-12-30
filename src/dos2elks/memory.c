@@ -65,6 +65,12 @@ void dos_mem_release(void)
     if(arena)seg_free(arena);
     arena=arena_n=dos_psp=0;used=0;
 }
+int dos_mem_bounds(u16 *lo,u16 *hi)
+{
+    if(!arena||!arena_n)return -1;
+    *lo=arena;*hi=arena+arena_n;
+    return 0;
+}
 int dos_mem_start(u16 minimum,u16 preferred,u16 program_max,u16 *psp,u16 *env)
 {
     u32 need=(u32)minimum+ENV_PARAS+2, want=(u32)preferred+ENV_PARAS+2;

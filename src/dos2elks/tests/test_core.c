@@ -16,7 +16,7 @@ int main(int argc,char **argv)
     struct dos_image im;struct dos_regs r;
     const char *why;char p[512],tmp[]="/tmp/dos2elks-test-XXXXXX",buf[64];
     char *args[]={"hello world","arg"};
-    u16 psp,seg,n,largest,h,first,old;
+    u16 psp,seg,n,largest,h,first,old,lo,hi;
     int fd,saved_stdin,pipes[2];u8 b;
     assert(argc==2);
     path(p,argv[1],"HELLO.COM");assert(!dos_load(p,2,args,128,&im,&why));
@@ -33,6 +33,11 @@ int main(int argc,char **argv)
     assert(rd16(psp,2)==psp+0x1000);
     assert(!dos_mem_alloc(100,&seg,&largest));
     assert(dos_guest_range(seg,0,100));
+    dos_frame_ss=seg+1;dos_frame_sp=0x300;
+    assert(dos_guest_range(dos_frame_ss,dos_frame_sp-2,26));
+    assert(dos_mem_free(seg)==9);
+    assert(dos_mem_resize(seg,10,&largest)==8);
+    dos_frame_ss=0;
     assert(!dos_mem_resize(seg,50,&largest));
     assert(!dos_mem_free(seg)&&!dos_guest_range(seg,0,1));
     assert(!dos_mem_resize(psp,old,&largest));
@@ -46,6 +51,24 @@ int main(int argc,char **argv)
     dos_mem_release();
     path(p,argv[1],"BIG.EXE");assert(!dos_load(p,0,0,128,&im,&why));
     assert(dos_linear_rd16(im.psp+16,0x10002UL)==im.psp+16+5);dos_mem_release();
+    /* The stack can require more than the header's MINALLOC. */
+    path(p,argv[1],"ZSTACK.EXE");assert(!dos_load(p,0,0,16,&im,&why));
+    assert(im.regs[2]==im.psp+16&&im.regs[3]==0);
+    assert(dos_mem_size(im.psp)>=16+4096);
+    assert(dos_guest_range(im.regs[2],0xffe6,26));
+    assert(!dos_mem_bounds(&lo,&hi)&&lo<im.psp&&hi>=im.psp+dos_mem_size(im.psp));
+    assert(dos_guest_range(im.psp+17,0x100,26)); /* physical SS alias */
+    dos_mem_release();assert(dos_mem_bounds(&lo,&hi)<0);
+    path(p,argv[1],"HISTACK.EXE");assert(!dos_load(p,0,0,16,&im,&why));
+    assert(im.regs[2]==im.psp+16+0x20&&im.regs[3]==0x800);
+    assert(dos_mem_size(im.psp)>=16+0xa0);
+    assert(dos_guest_range(im.regs[2],0x800-26,26));dos_mem_release();
+    path(p,argv[1],"PSPBASE.EXE");assert(!dos_load(p,0,0,16,&im,&why));
+    assert(im.regs[1]==im.psp&&im.regs[2]==im.psp&&im.regs[0]==0x100);
+    assert(dos_guest_range(im.regs[2],0xfffe - 26,26));dos_mem_release();
+    path(p,argv[1],"BADMAX.EXE");assert(dos_load(p,0,0,128,&im,&why)<0);
+    path(p,argv[1],"BADSS.EXE");assert(dos_load(p,0,0,128,&im,&why)<0);
+    path(p,argv[1],"BADPSP.EXE");assert(dos_load(p,0,0,128,&im,&why)<0);
     path(p,argv[1],"BADREL.EXE");assert(dos_load(p,0,0,64,&im,&why)<0);
     path(p,argv[1],"HELLO.COM");assert(!dos_load(p,0,0,128,&im,&why));
     psp=im.psp;assert(mkdtemp(tmp));assert(!chdir(tmp));

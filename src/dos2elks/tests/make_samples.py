@@ -48,3 +48,48 @@ big[0x10002:0x10004]=b"\x05\x00"
     "00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00"
 ))
 print("Generated original COM/MZ fixtures in",out)
+
+# Old MZ executables may declare zero MINALLOC and SP=0 (64 KiB top).
+exit42=bytes.fromhex("b8 2a 4c cd 21")
+(out/"ZSTACK.EXE").write_bytes(mz(exit42,[],ss=0,sp=0,minimum=0,maximum=0xffff))
+(out/"HISTACK.EXE").write_bytes(mz(exit42,[],ss=0x20,sp=0x800,minimum=0,maximum=0x100))
+(out/"PSPBASE.EXE").write_bytes(mz(exit42,[],ss=0xfff0,sp=0xfffe,cs=0xfff0,ip=0x100,minimum=0,maximum=0xffff))
+(out/"BADMAX.EXE").write_bytes(mz(exit42,[],ss=0,sp=0,minimum=0,maximum=0))
+(out/"BADSS.EXE").write_bytes(mz(exit42,[],ss=0xffef,sp=0x800,minimum=0,maximum=0xffff))
+(out/"BADPSP.EXE").write_bytes(mz(exit42,[],ss=0xfff0,sp=0x100,minimum=0,maximum=0xffff))
+
+def smoke(prefix, guard_exit, end):
+    # Shared 8086 smoke sequence; short conditional jumps target failure.
+    code=bytearray(prefix)
+    branches=list(guard_exit)
+    def check(hexbytes, cond):
+        code.extend(bytes.fromhex(hexbytes))
+        code.append(cond)
+        branches.append(len(code))
+        code.append(0)
+    check("b8 00 30 cd 21 3c 03",0x75)  # DOS version
+    check("b8 00 0f cd 10 80 fc 50",0x75) # 80-column mode query
+    code.extend(bytes.fromhex("b8 00 01 cd 16 31 c0 cd 1a")) # BIOS keyboard peek and ticks
+    check("b8 00 16 cd 2f 3c 00",0x75) # Windows readiness query
+    code.extend(end)
+    fail=len(code)
+    code.extend(bytes.fromhex("b8 01 4c cd 21"))
+    for at in branches:
+        assert 0<=fail-at-1<128
+        code[at]=fail-at-1
+    return bytes(code)
+
+# Relocate a stack-segment immediate in a Freemacs-style EXE.
+code=smoke(bytes.fromhex("b8 20 00 8e d0 bc 00 04"),[],exit42)
+(out/"MZSTACK.EXE").write_bytes(mz(code,[(1,0)],ss=0,sp=0,minimum=0,maximum=0xffff))
+
+# COM: shrink initial block, allocate a second block, and run every hooked
+# interrupt on that new stack. Try freeing the live stack (must fail).
+prefix=bytes.fromhex("0e 07 bb 00 10 b4 4a cd 21 72 00 "
+                     "bb 40 00 b4 48 cd 21 72 00 "
+                     "8e c0 8e d0 bc 00 04 b4 49 cd 21 73 00 3d 09 00 75 00")
+# Find guard branches by their instruction offsets, not arbitrary zero bytes.
+branches=[10,19,32,37]
+assert all(prefix[i]==0 and prefix[i-1] in (0x72,0x73,0x75) for i in branches)
+(out/"SSWITCH.COM").write_bytes(smoke(prefix,branches,bytes.fromhex("cd 20")))
+print("Generated MZ stack/allocation and switched-stack smoke fixtures")

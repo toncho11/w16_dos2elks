@@ -25,6 +25,8 @@ extern int dos_trace;
 extern u16 dos_frame_ss,dos_frame_sp;
 int dos_load(const char *,int,char **,u16,struct dos_image *,const char **);
 void dos_mem_release(void);
+/* Physical arena bounds in paragraphs: inclusive start, exclusive end. */
+int dos_mem_bounds(u16 *lo,u16 *hi);
 int dos_mem_start(u16 minimum,u16 preferred,u16 program_max,u16 *psp,u16 *env);
 u16 dos_mem_alloc(u16 n,u16 *seg,u16 *largest);
 u16 dos_mem_free(u16 seg);

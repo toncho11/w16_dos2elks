@@ -86,11 +86,31 @@ int dos_load(const char *path,int argc,char **argv,u16 arena_kb,struct dos_image
         }
         image=logical-header;entry=(u32)cs*16+ip;
         stacktop=(u32)ss*16+(sp?(u32)sp:65536UL);
+        /* Some older DOS EXEs use PSP-relative CS/SS (e.g. FFF0h).
+         * DOS adds the load segment modulo 16 bits. Allow these aliases
+         * only within the PSP and keep the entry/initial stack in the
+         * load image or its allocated extension, never before it. */
+        if(cs>=0xfff0u){
+            u32 back=(0x10000UL-cs)*16;
+            if((u32)ip<back)goto done;
+            entry=(u32)ip-back;
+        }
+        if(ss>=0xfff0u){
+            u32 back=(0x10000UL-ss)*16,top=sp?(u32)sp:65536UL;
+            if(top<back+26)goto done;
+            stacktop=top-back;
+        }
         need=16+(image+15)/16+minalloc;
         maxprogram=16+(image+15)/16+maxalloc;
-        if(entry>=image||stacktop<64||stacktop>(need-16)*16|| (sp&&sp<64))goto done;
-        /* W16 supplies a 22-byte synthetic entry frame below SP. */
+        /* SP=0 is the conventional top of a 64 KiB stack window.
+         * The declared minimum is a floor, not the initial allocation size.
+         * A stack beyond MINALLOC is valid if MAXALLOC permits it.
+         * Reserve space for the actual 22-byte entry frame and the
+         * 26-byte interrupt/thunk frame, without crossing offset zero. */
         if(maxprogram>0x9fffUL)maxprogram=0x9fffUL;
+        if(entry>=image||stacktop<26|| (sp&&sp<26) ||
+           maxprogram<16 || stacktop>(maxprogram-16)*16)goto done;
+        if(need<16+(stacktop+15)/16)need=16+(stacktop+15)/16;
     }else{
         *err="not a COM or MZ DOS executable";
         if(!com_name(path)||file>0xfefeUL)goto done;
@@ -123,6 +143,10 @@ int dos_load(const char *path,int argc,char **argv,u16 arena_kb,struct dos_image
     im->regs[0]=ip;im->regs[1]=loadseg+cs;im->regs[2]=loadseg+ss;im->regs[3]=sp;
     im->regs[4]=im->regs[5]=im->psp; /* DOS DS=ES=PSP, not EXE data segment */
     im->regs[6]=0; /* both default FCB drives valid */
+    /* Check the actual allocation, not only the unrelocated header. */
+    if(!dos_guest_range(im->regs[2],(u16)(im->regs[3]-26),26)){
+        *err="initial stack outside program allocation";goto done;
+    }
     *err=0;rc=0;
 done:
     if(fd>=0)close(fd);

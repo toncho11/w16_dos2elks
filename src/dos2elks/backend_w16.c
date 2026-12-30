@@ -1,5 +1,6 @@
-/* Native real-mode backend. Directly link unmodified W16 mem.c, thunk.S,
- * int21.c, int21-route.S. DOS-specific BIOS gates are in bios_hooks.S. 
+/* Native real-mode backend. Reuse W16 mem.c, thunk.S and int21.c.
+ * The local int21-route-dos.S is compiled in DOS-only range mode; BIOS gates share
+ * the same physical-arena test (bios_hooks.S). 
  */
 #include "dos.h"
 #include <stdio.h>
@@ -9,10 +10,11 @@
 extern int W16_CDECL w16_is_pm(void);
 extern void W16_CDECL w16_thunk_done(void);
 extern u16 W16_CDECL w16_start16(const u16 *);
-extern int W16_CDECL dos_hooks_install(u16 ss);
+extern int W16_CDECL dos_hooks_install(void);
+extern int W16_CDECL dos_range_set(u16 lo,u16 hi);
 extern int W16_CDECL dos_hooks_remove(void);
 extern u16 W16_CDECL dos_take_vector(void);
-static int thunk_live,router_live,hooks_live;
+static int thunk_live,router_live,hooks_live,range_live;
 
 /* W16's mem.c has optional metrics logging; no GUI is linked. */
 int opt_metrics;
@@ -40,16 +42,20 @@ static void close_backend(void)
             while(rc){sleep(1);rc=int21_router_close();}}
         router_live=0;
     }
+    if(range_live){dos_range_set(0,0);range_live=0;}
     if(thunk_live){w16_thunk_done();thunk_live=0;}
 }
 static int open_backend(const struct dos_image *im)
 {
-    if(!available())return -1;
+    u16 lo,hi;
+    if(!available()||dos_mem_bounds(&lo,&hi))return -1;
     if(w16_thunk_init())return -1;
     thunk_live=1;
+    if(dos_range_set(lo,hi))goto fail;
+    range_live=1;
     if(int21_router_open(im->regs[2]))goto fail;
     router_live=1;
-    if(dos_hooks_install(im->regs[2]))goto fail;
+    if(dos_hooks_install())goto fail;
     hooks_live=1;return 0;
 fail:
     close_backend();return -1;
@@ -63,7 +69,11 @@ void W16_CDECL w16_int21_dispatch(void)
     struct dos_regs r;
     u16 ss=w16_app_ss,sp=w16_app_sp,vector=dos_take_vector(),words[12];unsigned i;int status;
     dos_frame_ss=ss;dos_frame_sp=sp;
-    if(!dos_guest_range(ss,sp,24)){dos_frame_ss=0;w16_exit16(125);return;}
+    /* Assembly guards the whole physical allocation. Verify one logical
+     * owned block as well, including the near context helper's scratch. */
+    if(sp<2||!dos_guest_range(ss,(u16)(sp-2),26)){
+        dos_frame_ss=0;w16_exit16(125);return;
+    }
     for(i=0;i<12;i++)words[i]=rd16(ss,(u16)(sp+i*2));
     r.ax=words[0];r.bx=words[1];r.cx=words[2];r.dx=words[3];r.si=words[4];r.di=words[5];
     r.es=words[6];r.ds=words[7];r.bp=words[8];r.ip=words[9];r.cs=words[10];r.flags=words[11];
