@@ -79,14 +79,13 @@ from the directory to be exposed as DOS C:\\.
     dos2elks --backend=w16 --arena-kb 128 --trace MYAPP.EXE
     dos2elks --check MYAPP.EXE
 
---check performs load/relocation/PSP validation without switching into
-guest code or hooking interrupts. --arena-kb is a preferred program +
-DOS heap budget (16..608 KiB); the loader increases it to the executable
-minimum when needed and reduces it on allocation failure, down to the
-minimum. The default is 128 KiB plus internal MCB/environment overhead.
-COM uses a 64 KiB initial stack window; MZ min/maxalloc limit its initial
-program allocation. The physical arena is obtained from W16 seg_alloc
-(_fmemalloc), not a 640 KiB near malloc.
+- `--check` performs load/relocation/PSP validation without executing guest code or hooking interrupts.
+- `--arena-kb N` specifies the preferred program and DOS heap budget (16–608 KiB, default 128 KiB). The loader adjusts it according to executable requirements and available memory. COM uses a 64 KiB initial stack window; MZ min/maxalloc limits its initial allocation. The physical arena is obtained through W16 `seg_alloc` (`_fmemalloc`).
+- `--vga` enables native graphics support (enabled by default).
+- `--raw-keyboard` enables raw keyboard input, including key presses, releases and modifier states (enabled by default on supported ELKS configurations).
+- `--no-raw-keyboard` restores the standard terminal keyboard decoder.
+- `--trace` enables DOS and BIOS interrupt diagnostics.
+- `--backend=w16|kernel` selects the backend. The W16 backend is the default; the kernel backend is not yet implemented.
 
     dos2elks --backend=kernel HELLO.COM
     cpm2elks FILE.CMD
