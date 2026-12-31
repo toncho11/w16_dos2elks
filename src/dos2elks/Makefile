@@ -33,6 +33,7 @@ check-toolchain:
 .native/console.o .native/raw_keyboard.o: raw_keyboard.h
 .native/backend_w16.o: ../int21.h
 .native/main.o .native/services.o .native/vga.o .native/vga_hw.o: vga.h
+.native/main.o: $(wildcard $(TOPDIR)/include/autoconf.h)
 .native/vga_bios.o: vga_bios.S | .native check-toolchain
 	$(CC) $(CFLAGS) -c $< -o $@
 .native/bios_hooks.o: bios_hooks.S | .native check-toolchain

@@ -23,8 +23,13 @@ for name in ("VGATEST.COM","VGA13.COM","VGASW.COM",
     assert p.returncode==2 and "unavailable" in p.stderr,p
 print("PASS: VGA COM fixtures load; native VGA execution refused on host")
 
-p=subprocess.run([exe,"--raw-keyboard","--check",str(folder/"RAWKEY.COM")],capture_output=True,text=True)
-assert p.returncode==0,p
-p=subprocess.run([exe,"--raw-keyboard",str(folder/"RAWKEY.COM")],capture_output=True,text=True)
-assert p.returncode==2 and "unavailable" in p.stderr,p
-print("PASS: raw keyboard option and RAWKEY.COM load; host execution refused")
+for switches in ([],["--raw-keyboard"],["--no-raw-keyboard"],
+                 ["--raw-keyboard","--no-raw-keyboard"],
+                 ["--no-raw-keyboard","--raw-keyboard"]):
+    p=subprocess.run([exe,*switches,"--check",str(folder/"RAWKEY.COM")],capture_output=True,text=True)
+    assert p.returncode==0,p
+    p=subprocess.run([exe,*switches,str(folder/"RAWKEY.COM")],capture_output=True,text=True)
+    assert p.returncode==2 and "unavailable" in p.stderr,p
+p=subprocess.run([exe,"--help"],capture_output=True,text=True)
+assert p.returncode==0 and "--no-raw-keyboard" in p.stderr,p
+print("PASS: automatic/explicit raw keyboard options and RAWKEY.COM load; host execution refused")
