@@ -4,14 +4,16 @@
 #include "dos.h"
 #include <unistd.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <errno.h>
 #include <termios.h>
 #include <sys/select.h>
 #include <sys/time.h>
 static struct termios saved;
-static int tty_saved;
-static int pending,extended;
+static int tty_saved,menu_keys;
+static int pending,extended,pushed=-1;
+static u16 menu_letter;
 static u16 keybuf;
 static u8 row,col;
 static u16 *text;
@@ -42,8 +44,9 @@ static int byte_read(int block,int millis,u8 *c)
 }
 int dos_console_open(void)
 {
-    struct termios t;
-    row=col=0;pending=extended=0;tty_saved=0;
+    struct termios t;const char *mode=getenv("DOS2ELKS_MENU_KEYS");
+    menu_keys=mode&&mode[0]=='1'&&!mode[1];
+    row=col=0;pending=extended=0;pushed=-1;menu_letter=0;tty_saved=0;
     if(!isatty(0))return 0;
     if(tcgetattr(0,&saved))return -1;
     t=saved;t.c_lflag&=~(ECHO|ICANON|ISIG|IEXTEN);
@@ -85,17 +88,28 @@ static u8 tilde(unsigned n)
     case 14:return 0x3e;case 15:return 0x3f;case 17:return 0x40;case 18:return 0x41;case 19:return 0x42;
     case 20:return 0x43;case 21:return 0x44;case 23:return 0x85;case 24:return 0x86;default:return 0;}
 }
-/* Preserve a byte following an unrecognized ESC sequence. Common ELKS tty
- * ESC a..l function keys, ANSI arrows and SS3/CSI keys are supported. */
-static int pushed=-1;
+/* ELKS's scan-code keyboard driver sends F1..F12 as ESC a..l,
+ * and Alt+A..Z as ESC A..Z (uppercase even for unshifted letters).
+ * Decode the distinct representations without aliasing Alt+F to F6.
+ * ESC O is also the ANSI SS3 prefix; give complete, recognized SS3
+ * keys precedence and treat a standalone ESC O as Alt+O. */
 static int new_key(int block,u16 *out)
 {
-    u8 c,b,s=0;unsigned n;
+    u8 c,b,s=0,alt=0;unsigned n;
+    if(menu_letter){*out=menu_letter;menu_letter=0;return 1;}
     if(pushed>=0){c=(u8)pushed;pushed=-1;}
     else if(!byte_read(block,0,&c))return 0;
     if(c==27&&tty_saved&&byte_read(0,30,&b)){
         if(b>='a'&&b<='l')s=b<='j'?(u8)(0x3b+b-'a'):(u8)(0x85+b-'k');
-        else if(b=='['||b=='O'){
+        else if(b=='O'){
+            /* SS3 arrows/F1-F4 must not become Alt+O. If a third
+             * byte is not a recognized SS3 key, preserve it. */
+            if(byte_read(0,30,&b)){
+                s=arrow(b);
+                if(!s&&b>='P'&&b<='S')s=0x3b+b-'P';
+                if(!s){pushed=b;alt='O';s=scancode(alt);}
+            }else{alt='O';s=scancode(alt);}
+        }else if(b=='['){
             if(byte_read(0,30,&b)){
                 s=arrow(b);
                 if(!s&&b>='P'&&b<='S')s=0x3b+b-'P';
@@ -105,7 +119,17 @@ static int new_key(int block,u16 *out)
                     if(b=='~')s=tilde(n);
                 }
             }
+        }else if(b>='A'&&b<='Z'){
+            /* DOS extended Alt-letter key: AL=0, AH=XT scan code. */
+            alt=b;s=scancode(b);
         }else pushed=b;
+        /* Optional menu accelerator compatibility: F10 then ordinary
+         * lowercase letter. Do not impersonate physical Alt state in
+         * editors whose menu closes on an inferred Alt release. */
+        if(alt&&menu_keys){
+            menu_letter=((u16)s<<8)|(alt+'a'-'A');
+            *out=0x4400;return 1;
+        }
         if(s){*out=(u16)s<<8;return 1;}
     }
     if(tty_saved&&c==10)c=13;
@@ -125,7 +149,7 @@ int dos_char(int block,int consume,u8 *ch)
     *ch=(u8)key;if(!*ch&&consume)extended=key>>8;
     return 1;
 }
-void dos_key_flush(void){u16 k;extended=0;pending=0;pushed=-1;while(dos_key(0,1,&k));}
+void dos_key_flush(void){u16 k;extended=0;pending=0;pushed=-1;menu_letter=0;while(dos_key(0,1,&k));}
 static int output(const void *p,u16 n)
 {
     int rc;u16 done=0;

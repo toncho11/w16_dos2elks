@@ -304,7 +304,17 @@ int dos_interrupt(u16 vector,struct dos_regs *r)
             if(dos_key(0,0,&key)){r->ax=key;FLAG(r,DOS_ZF,0);}
             else FLAG(r,DOS_ZF,1);
             break;
-        case 2:case 0x12:r->ax=0;break; /* terminal cannot report live modifier state */
+        case 2:case 0x12:
+            /* A terminal cannot report physical modifier state. Infer Alt
+             * from a queued, non-consuming extended Alt-letter event.
+             * Report it until that key is consumed, not as a latched key. */
+            r->ax=0;
+            if(dos_key(0,0,&key)&&!(key&0xff)&&
+               ((key>=0x1000&&key<=0x1900)||
+                (key>=0x1e00&&key<=0x2600)||
+                (key>=0x2c00&&key<=0x3200)))
+                r->ax=ah==0x12?0x0208:0x0008;
+            break;
         default:break;
         }break;
     case 0x1a:
