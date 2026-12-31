@@ -63,7 +63,11 @@ cpm-test: cpm2elks-host tests/test-cpm cpm-samples
 	$(PYTHON) tests/test_cpm_cli.py ./cpm2elks-host tests/generated
 tests/test-vga: $(filter-out vga_hw.c,$(CORE)) tests/test_vga.c tests/host_memory.c dos.h vga.h ../files.c ../w16.h
 	$(HOSTCC) $(HOSTFLAGS) -o $@ $(filter-out vga_hw.c,$(CORE)) tests/test_vga.c tests/host_memory.c
-host: dos2elks-host tests/test-core cpm2elks-host tests/test-cpm tests/test-vga
+tests/test-compat: $(CORE) tests/test_compat.c tests/host_memory.c dos.h vga.h ../files.c ../w16.h
+	$(HOSTCC) $(HOSTFLAGS) -o $@ $(CORE) tests/test_compat.c tests/host_memory.c
+tests/test-compat-reopen: $(CORE) tests/test_compat.c tests/host_memory.c dos.h vga.h ../files.c ../w16.h
+	$(HOSTCC) $(HOSTFLAGS) -DDOS2ELKS_TEST_REOPEN_TRUNCATE -o $@ $(CORE) tests/test_compat.c tests/host_memory.c
+host: dos2elks-host tests/test-core cpm2elks-host tests/test-cpm tests/test-vga tests/test-compat tests/test-compat-reopen
 dos2elks-host: $(LOCAL) tests/host_memory.c dos.h vga.h ../files.c ../w16.h
 	$(HOSTCC) $(HOSTFLAGS) -o $@ $(LOCAL) tests/host_memory.c
 tests/test-core: $(CORE) tests/test_core.c tests/host_memory.c dos.h vga.h ../files.c ../w16.h
@@ -74,9 +78,11 @@ samples: cpm-samples
 test: host samples cpm-test
 	./tests/test-core tests/generated
 	./tests/test-vga
+	./tests/test-compat tests/generated
+	./tests/test-compat-reopen tests/generated
 	$(PYTHON) tests/test_cli.py ./dos2elks-host tests/generated
 # Optional: requires GNU as/ld/objcopy/nm and Python Unicorn.
 test-router:
 	HOSTCC="$(HOSTCC)" $(PYTHON) tests/test_routes.py
 clean:
-	rm -rf .native dos2elks cpm2elks dos2elks-host cpm2elks-host tests/test-core tests/test-cpm tests/test-vga tests/generated
+	rm -rf .native dos2elks cpm2elks dos2elks-host cpm2elks-host tests/test-core tests/test-cpm tests/test-vga tests/test-compat tests/test-compat-reopen tests/generated

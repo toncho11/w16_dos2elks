@@ -237,7 +237,7 @@ static int int21(struct dos_regs *r)
     case 0x3f:case 0x40:
         if(r->cx&&!dos_guest_range(r->ds,r->dx,r->cx)){e=87;break;}
         if(r->bx<3)e=std_transfer(r->bx,r->ds,r->dx,r->cx,ah==0x40,&n);
-        else e=files_transfer(r->bx,r->ds,r->dx,r->cx,ah==0x40,&n);
+        else e=dos_file_transfer(r->bx,r->ds,r->dx,r->cx,ah==0x40,&n);
         if(!e)r->ax=n;
         break;
     case 0x41:e=filename(r->ds,r->dx)?files_unlink(r->ds,r->dx):87;break;
@@ -315,6 +315,34 @@ int dos_interrupt(u16 vector,struct dos_regs *r)
             ticks=(sec*182UL)/10+(u32)(tv.tv_usec/54945L);
             r->cx=(u16)(ticks>>16);r->dx=(u16)ticks;ALSET(r,0);FLAG(r,DOS_CF,0);
         }else FLAG(r,DOS_CF,1);
+        break;
+    case 0x2f:
+        if(r->ax==0x1680){
+            /* The thunk has switched to the loader stack and enabled IF.
+             * Yield for a short interval rather than executing guest HLT.
+             * Host tests are deterministic and never need to sleep. */
+#ifndef W16_HOST
+            (void)usleep(10000UL);
+#endif
+            ALSET(r,0); /* multiplex idle request accepted */
+        } /* only 1680h is dispatched here by the native mux gate */
+        break;
+    case 0x33:
+        /* No guest mouse driver. A program that inspects the IVT directly
+         * may still see our gate and poll. Report no buttons/motion and
+         * ignore display/range requests; always preserve FLAGS. */
+        switch(r->ax){
+        case 0x0000:case 0x0021: /* reset / software reset */
+            r->ax=r->bx=0;break;
+        case 0x0003: /* position / buttons */
+            r->bx=r->cx=r->dx=0;break;
+        case 0x0005:case 0x0006: /* press/release counts */
+            r->ax=r->bx=r->cx=r->dx=0;break;
+        case 0x000b:r->cx=r->dx=0;break; /* motion counters */
+        case 0x0015:r->bx=0;break; /* no driver-state buffer */
+        case 0x0024:r->bx=r->cx=0;break; /* driver version/type */
+        default:break; /* no real mouse hardware, callbacks or ISR hooks */
+        }
         break;
     default:error(r,1);break;
     }

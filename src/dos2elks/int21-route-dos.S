@@ -108,11 +108,20 @@ w16_int21_router:
  ljmpw *%cs:.Lold
 #endif
 
-// Handle only the exact Windows enhanced-mode readiness query for
-// registered Win16 callers. In real mode AL=0 (already in AX=1600h).
-// Keep the caller's original interrupt frame and all registers intact.
+// Handle the exact Windows enhanced-mode readiness query. A DOS-local
+// range-owned guest can also release its timeslice (AX=1680h), through
+// the common validated C/thunk path. Foreign requests still chain.
 .Lmux_entry:
  pushf
+#ifdef DOS2ELKS_RANGE_ROUTER
+ cmp $0x1680,%ax
+ jne .Lmux_version
+ call dos_irq_match
+ jnc .Lmux_other
+ popf
+ jmp dos_idle_gate
+.Lmux_version:
+#endif
  cmp $0x1600,%ax
  jne .Lmux_other
 #ifdef DOS2ELKS_RANGE_ROUTER

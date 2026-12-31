@@ -51,6 +51,83 @@ int dos_disk_space(u8 drive,u16 *sectors,u16 *available,u16 *bytes,u16 *total)
 }
 
 
+/* Stock ELKS has O_TRUNC but no exported ftruncate syscall. Track the
+ * normalized launch-root-relative pathname only for DOS file handles.
+ * Dup aliases keep their own pathname copy, while the actual underlying
+ * descriptors still share their kernel file position. No W16 changes. */
+#if !defined(W16_HOST) || defined(DOS2ELKS_TEST_REOPEN_TRUNCATE)
+static char dos_open_path[FILES][PATHLEN];
+
+static int same_inode(const struct stat *a,const struct stat *b)
+{
+    return a->st_dev==b->st_dev && a->st_ino==b->st_ino;
+}
+
+/* This is intentionally only the zero-position case. Do not copy/replace
+ * an existing file to simulate arbitrary truncation (not atomic, changes
+ * inode and breaks shared descriptors). The working tree must not be
+ * concurrently mutated, as with the existing ELKS path resolver.
+ * Detect stale names, symlinks, changed inode and read-only files before
+ * the destructive open. ELKS lacks an atomic path+inode O_TRUNC primitive. */
+static u16 truncate_zero(int i,const struct stat *opened)
+{
+    char rooted[PATHLEN+3],resolved[PATHLEN];
+    struct stat current,after;
+    int fd,flags=O_WRONLY|O_TRUNC;u16 failure;
+    if(!dos_open_path[i][0])return 5;
+    strcpy(rooted,"C:\\");strcat(rooted,dos_open_path[i]);
+    if(local_path(rooted,resolved,0)||strcmp(resolved,dos_open_path[i]))return 5;
+    if(lstat(resolved,&current)||!S_ISREG(current.st_mode)||
+       !same_inode(opened,&current)||!(current.st_mode&0222))return 5;
+#ifdef O_NOFOLLOW
+    flags|=O_NOFOLLOW;
+#endif
+    /* Do not replace/close the existing descriptor: duplicates and
+     * independent open handles see the existing inode's new length. */
+    fd=open(resolved,flags,0);
+    if(fd<0){
+        failure=dos_error();
+        /* ELKS open_namei truncates before allocating the new fd. If that
+         * allocation failed, the original descriptor may already be zero. */
+        if(fstat(files[i].fd,&after)||after.st_size!=0)return failure;
+    }else{
+        if(fstat(fd,&after)||!same_inode(opened,&after)||after.st_size!=0){
+            close(fd);return 5;
+        }
+        files[i].dirty=1;files[i].used|=4;
+        if(close(fd)<0)return dos_error();
+    }
+    files[i].dirty=1;files[i].used|=4;
+    return 0;
+}
+#endif
+
+u16 dos_file_transfer(u16 handle,u16 seg,u16 off,u16 count,int writing,u16 *done)
+{
+    int i=file_index(handle);
+    if(!count&&writing&&i>=0&&(files[i].used&2)){
+        struct stat st;long pos;
+        *done=0;
+        pos=lseek(files[i].fd,0L,SEEK_CUR);
+        if(pos<0||fstat(files[i].fd,&st))return dos_error();
+        if(S_ISREG(st.st_mode)&&pos<(long)st.st_size){
+#if defined(W16_HOST) && !defined(DOS2ELKS_TEST_REOPEN_TRUNCATE)
+            if(ftruncate(files[i].fd,pos))return dos_error();
+            files[i].dirty=1;files[i].used|=4;return 0;
+#else
+            /* The common DOS CRT open-for-write operation first truncates
+             * at position zero (e.g. FreeDOS EDIT). Other shrink lengths
+             * remain explicitly unsupported on stock ELKS. */
+            if(pos!=0)return 5;
+            return truncate_zero(i,&st);
+#endif
+        }
+    }
+    /* Leave ordinary writes, reads, EOF no-op and zero-fill extension
+     * on the existing W16 code path. */
+    return files_transfer(handle,seg,off,count,writing,done);
+}
+
 u16 dos_file_open(u16 s,u16 o,u16 mode,u16 create,u16 *out)
 {
     char name[PATHLEN],path[PATHLEN];int flags,h;
@@ -64,6 +141,9 @@ u16 dos_file_open(u16 s,u16 o,u16 mode,u16 create,u16 *out)
     }
     if(local_path(name,path,create?1:0))return dos_error();
     h=new_handle(path,flags);if(h<0)return dos_error();
+#if !defined(W16_HOST) || defined(DOS2ELKS_TEST_REOPEN_TRUNCATE)
+    strcpy(dos_open_path[h-FILE_BASE],path);
+#endif
     *out=(u16)h;return 0;
 }
 u16 dos_file_dir(u16 s,u16 o,int make)
@@ -93,7 +173,12 @@ u16 dos_file_dup(u16 from,u16 to,int force,u16 *out)
     }
     fd=dup(src);if(fd<0)return dos_error();
     if(files[j].used)files_close(j+FILE_BASE);
-    files[j].fd=fd;files[j].used=mode;files[j].dirty=0;*out=(u16)(j+FILE_BASE);
+    files[j].fd=fd;files[j].used=mode;files[j].dirty=0;
+#if !defined(W16_HOST) || defined(DOS2ELKS_TEST_REOPEN_TRUNCATE)
+    if(i>=0)memmove(dos_open_path[j],dos_open_path[i],PATHLEN);
+    else dos_open_path[j][0]=0;
+#endif
+    *out=(u16)(j+FILE_BASE);
     return 0;
 }
 static void packed_time(time_t t,u16 *date,u16 *timeword)

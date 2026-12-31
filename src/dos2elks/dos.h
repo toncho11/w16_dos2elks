@@ -55,6 +55,7 @@ void dos_text_init(u16 *cells); /* 80x25 shadow owned by DOS, not CP/M */
 u16 dos_text_cursor(void);
 int dos_disk_space(u8 drive,u16 *sectors,u16 *available,u16 *bytes,u16 *total);
 u16 dos_file_open(u16,u16,u16,u16,u16 *);
+u16 dos_file_transfer(u16 handle,u16 seg,u16 off,u16 count,int writing,u16 *done);
 u16 dos_file_dir(u16,u16,int);
 u16 dos_find(u16,u16,u16,u16,u16,int);
 void dos_find_close(void);

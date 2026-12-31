@@ -93,3 +93,17 @@ branches=[10,19,32,37]
 assert all(prefix[i]==0 and prefix[i-1] in (0x72,0x73,0x75) for i in branches)
 (out/"SSWITCH.COM").write_bytes(smoke(prefix,branches,bytes.fromhex("cd 20")))
 print("Generated MZ stack/allocation and switched-stack smoke fixtures")
+
+# Original EDITAPI.COM, assembled from editapi.s (8086). Exit 0 on success.
+(out/"EDITAPI.COM").write_bytes(bytes.fromhex(
+    "0e 1f 31 c0 bb ff ff cd 33 09 c0 74 03 e9 a5 00 09 db 74 03 e9 9e 00 b8 "
+    "80 16 cd 2f 3d 00 16 74 03 e9 96 00 31 c9 ba bf 01 b8 00 5b cd 21 73 02 "
+    "eb 7e 89 c6 89 f3 ba cb 01 b9 03 00 b8 00 40 cd 21 72 5e 83 f8 03 75 59 "
+    "89 f3 31 c9 31 d2 b8 00 42 cd 21 72 4c 89 f3 31 c9 b8 00 40 cd 21 72 41 "
+    "09 c0 75 3d 89 f3 31 c9 31 d2 b8 02 42 cd 21 72 30 09 c2 75 2c 89 f3 ba "
+    "cb 01 b9 02 00 b8 00 40 cd 21 72 1d 83 f8 02 75 18 89 f3 b8 00 3e cd 21 "
+    "72 16 ba bf 01 b8 00 41 cd 21 72 14 b8 00 4c cd 21 89 f3 b8 00 3e cd 21 "
+    "ba bf 01 b8 00 41 cd 21 b8 17 4c cd 21 b8 15 4c cd 21 b8 16 4c cd 21 44 "
+    "32 45 54 45 53 54 2e 54 4d 50 00 61 62 63 "
+))
+print("Generated EDITAPI.COM mouse, idle and file truncation smoke fixture")

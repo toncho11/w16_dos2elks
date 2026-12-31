@@ -24,7 +24,7 @@ except ImportError as exc:
 src = Path(__file__).resolve().parents[2]
 CODE, TABLE, HOSTSS = 0x1000, 0x1800, 0x7000
 LO, HI, KEY = 0x2000, 0x6000, 0x5ff0
-VECTORS = (0x21, 0x2f, 0x20, 0x10, 0x16, 0x1a)
+VECTORS = (0x21, 0x2f, 0x20, 0x10, 0x16, 0x1a, 0x33)
 REGS = (UC_X86_REG_AX, UC_X86_REG_BX, UC_X86_REG_CX, UC_X86_REG_DX,
         UC_X86_REG_SI, UC_X86_REG_DI, UC_X86_REG_BP, UC_X86_REG_DS,
         UC_X86_REG_ES)
@@ -160,7 +160,19 @@ def check_dos(tmp):
                 assert m.call("dos_take_vector")==v
                 assert m.call("dos_take_vector")==0x21
             n+=1
+        assert m.interrupt(0x2f,ss,q,0x1680)==("w16_int21" if match else "old_entry")
+        if match:
+            assert m.call("dos_take_vector")==0x2f
+            assert m.call("dos_take_vector")==0x21
+        n+=1
     assert m.interrupt(0x2f,0x3010,0x100,0x1601)=="old_entry"
+    # If the mouse vector is reassigned externally, no other saved vector
+    # may be removed until all five owners match again.
+    saved={v:m.vector(v) for v in VECTORS}
+    m.u.mem_write(0x33*4,words(m.s["old_entry"],CODE))
+    assert m.call("dos_hooks_remove")==0xffff
+    assert all(m.vector(v)==saved[v] for v in VECTORS if v!=0x33)
+    m.u.mem_write(0x33*4,words(*saved[0x33]))
     # Restore BIOS vectors then router; nothing may still reference its code.
     assert m.call("dos_hooks_remove")==0
     m.u.mem_write(TABLE*16+2,words(0))
@@ -175,6 +187,7 @@ def check_w16(tmp):
     assert m.interrupt(0x21,KEY,0x80)=="w16_int21"
     assert m.interrupt(0x21,0x3010,0x100)=="old_entry"
     assert m.interrupt(0x2f,KEY,0x80,0x1600)=="return_entry"
+    assert m.interrupt(0x2f,KEY,0x80,0x1680)=="old_entry"
     assert m.interrupt(0x2f,0x3010,0x100,0x1600)=="old_entry"
     print("PASS: original W16 exact-SS routing unchanged")
 

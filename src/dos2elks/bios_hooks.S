@@ -12,6 +12,7 @@
 .Lold10: .word 0,0
 .Lold16: .word 0,0
 .Lold1a: .word 0,0
+.Lold33: .word 0,0
 
 // dos_range_set(lo, hi): physical paragraph bounds, hi exclusive.
 // Set before making any IVT entry live. Clear only after all hooks removed.
@@ -119,6 +120,15 @@ GATE 20,0x20
 GATE 10,0x10
 GATE 16,0x16
 GATE 1a,0x1a
+GATE 33,0x33
+
+// INT 2Fh/1680h reaches this entry only after the DOS-local mux router
+// has matched the entire guest interrupt frame. Never chain an accepted
+// guest idle request into a foreign multitasker.
+.global dos_idle_gate
+dos_idle_gate:
+    movw $0x2f,%cs:.Lvector
+    jmp w16_int21
 
 // Take the pending vector before doing any service or syscall. Plain W16
 // INT21 reaches the same dispatcher with the default vector value.
@@ -177,6 +187,7 @@ dos_hooks_install:
     INSTALL 10,0x40
     INSTALL 16,0x58
     INSTALL 1a,0x68
+    INSTALL 33,0xcc
     movw $1,%cs:.Linstalled
     xor %ax,%ax
     jmp .Linstall_done
@@ -199,10 +210,12 @@ dos_hooks_remove:
     CHECK 10,0x40
     CHECK 16,0x58
     CHECK 1a,0x68
+    CHECK 33,0xcc
     RESTORE 20,0x80
     RESTORE 10,0x40
     RESTORE 16,0x58
     RESTORE 1a,0x68
+    RESTORE 33,0xcc
     movw $0,%cs:.Linstalled
     xor %ax,%ax
     jmp .Lremove_done
