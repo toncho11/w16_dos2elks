@@ -29,11 +29,11 @@ static const struct video_mode *lookup(u8 mode)
 }
 static const struct video_mode *current;
 static u8 page;
-static int enabled,locked;
+static int enabled,locked,raw_locked;
 
 static const char *failure;
 void dos_vga_enable(void){enabled=1;failure=0;}
-int dos_vga_active(void){return current!=0;}
+int dos_vga_active(void){return locked;}
 const char *dos_vga_error(void){return failure;}
 static struct vga_regs bios(u16 ax,u16 bx,u16 cx,u16 dx)
 {
@@ -52,12 +52,52 @@ static int restore(void)
             }
         }
         current=0;page=0;
-        if(vga_hw_release()){failure="cannot release ELKS graphics lock";bad=1;}
-        locked=0;
+        /* Raw keyboard input owns the same lock through mode switches. */
+        if(!raw_locked){
+            if(vga_hw_release()){failure="cannot release ELKS graphics lock";bad=1;}
+            else locked=0;
+        }
     }
     return bad?-1:0;
 }
-int dos_vga_close(void){int rc=restore();enabled=0;return rc;}
+int dos_vga_raw_open(void)
+{
+    struct vga_regs r;
+    if(locked||!vga_hw_raw_suitable()||vga_hw_acquire())return -1;
+    locked=1;
+    r=bios(0x0f00,0,0,0);
+    dos_console_discard_input();
+    if(LO(r.ax)!=3||HI(r.ax)!=80||HI(r.bx)!=0||vga_hw_raw_on()){
+        if(vga_hw_release()){
+            failure="cannot roll back ELKS graphics lock";return -2;
+        }
+        locked=0;return -1;
+    }
+    raw_locked=1;
+    dos_console_raw_set(1);
+    /* With the lock held, the ELKS text console may render into its saved
+     * backing page. Firmware mode 03h gives the guest a visible page 0. */
+    bios(0x0003,0,0,0);
+    return 0;
+}
+int dos_vga_close(void)
+{
+    int rc=restore();
+    if(raw_locked){
+        /* Turn off raw delivery while the graphics lock is still ours.
+         * Do not release that lock first: ELKS requires it for DCREL_KRAW. */
+        if(vga_hw_raw_off()){
+            failure="cannot release ELKS raw keyboard (reboot may be required)";
+            return -1;
+        }
+        dos_console_discard_input();dos_console_raw_set(0);
+        raw_locked=0;
+        bios(0x0003,0,0,0);
+        if(vga_hw_release()){failure="cannot release ELKS graphics lock";rc=-1;}
+        else locked=0;
+    }
+    enabled=0;return rc;
+}
 static int start(u8 mode,const struct video_mode *info)
 {
     struct vga_regs r;
@@ -72,7 +112,9 @@ static int start(u8 mode,const struct video_mode *info)
             failure="VGA requires standard mode 03h (80-column color text)";
             restore();return -1;
         }
-        /* VGA/MCGA Display Combination Code support. */
+    }
+    /* A raw text session shares the lock, not the VGA capability check. */
+    if(!current){
         r=bios(0x1a00,0,0,0);
         if(LO(r.ax)!=0x1a){
             failure="VGA-compatible BIOS not detected";
@@ -182,10 +224,43 @@ static int palette(struct dos_regs *r)
     default:return reject(r);
     }
 }
+/* With a raw keyboard session ELKS has set aside the console's text
+ * page, so BIOS text services must draw on the actual visible page.
+ * Restrict firmware calls to pointer-free page-zero operations. */
+static int raw_text(struct dos_regs *r)
+{
+    u8 ah=HI(r->ax),al=LO(r->ax),bh=HI(r->bx);
+    switch(ah){
+    case 0x00:
+        if((al&0x7f)!=2&&(al&0x7f)!=3)return reject(r);
+        r->bx=r->cx=r->dx=0;return forward(r);
+    case 0x01:return forward(r);
+    case 0x02:
+        if(bh||HI(r->dx)>=25||LO(r->dx)>=80)return reject(r);
+        return forward(r);
+    case 0x03:case 0x08:case 0x0e:
+        if(bh)return reject(r);
+        return forward(r);
+    case 0x05:
+        if(al)return reject(r);
+        return forward(r);
+    case 0x06:case 0x07:
+        if(HI(r->cx)>HI(r->dx)||LO(r->cx)>LO(r->dx)||
+           HI(r->dx)>=25||LO(r->dx)>=80)return reject(r);
+        return forward(r);
+    case 0x09:case 0x0a:
+        if(bh||r->cx>2000)return reject(r);
+        return forward(r);
+    case 0x0f:return forward(r);
+    case 0x1a:if(!al)return forward(r);break;
+    case 0x12:if(LO(r->bx)==0x10)return forward(r);break;
+    }
+    return reject(r);
+}
 int dos_vga_interrupt(struct dos_regs *r)
 {
     u8 ah=HI(r->ax),al=LO(r->ax);
-    if(!enabled)return 0;
+    if(!enabled)return raw_locked?raw_text(r):0;
     if(!ah){
         const struct video_mode *info=lookup(al);
         if(info){
@@ -193,14 +268,15 @@ int dos_vga_interrupt(struct dos_regs *r)
             return success(r);
         }
         if(al==3||al==0x83){
-            if(locked){
+            if(current||(!raw_locked&&locked)){
                 if(restore())return -1;
                 return success(r);
             }
+            if(raw_locked)return raw_text(r);
             r->ax=3;return 0;
         }
         /* Existing ANSI mode 02h is allowed only outside VGA mode. */
-        if(!current&&al==2)return 0;
+        if(!current&&(al&0x7f)==2)return raw_locked?raw_text(r):0;
         return reject(r);
     }
     /* EGA/VGA detection is often performed before setting a mode (BGI).
@@ -209,6 +285,7 @@ int dos_vga_interrupt(struct dos_regs *r)
         return forward(r);
     if(!current){
         u16 cell;
+        if(raw_locked)return raw_text(r);
         if(ah==8&&!HI(r->bx)&&!vga_hw_text_cell(dos_text_cursor(),&cell)){
             r->ax=cell;return success(r);
         }
@@ -249,7 +326,7 @@ int dos_vga_interrupt(struct dos_regs *r)
  * semantics. Keyboard still uses the shared ELKS tty buffer. */
 int dos_output(int fd,const void *data,u16 n)
 {
-    if(current&&isatty(fd)){
+    if(locked&&isatty(fd)){
         const u8 *p=data;u16 i;
         for(i=0;i<n;i++)bios(0x0e00|p[i],((u16)page<<8)|15,0,0);
         return n;

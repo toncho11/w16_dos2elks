@@ -3,6 +3,9 @@
 /* Host CLI can load a VGA guest, but never access hardware. */
 int vga_hw_acquire(void){return -1;}
 int vga_hw_release(void){return -1;}
+int vga_hw_raw_suitable(void){return 0;}
+int vga_hw_raw_on(void){return -1;}
+int vga_hw_raw_off(void){return -1;}
 int vga_hw_text_cell(u16 position,u16 *cell){(void)position;(void)cell;return -1;}
 void W16_CDECL vga_hw_call(struct vga_regs *r){(void)r;}
 #else
@@ -29,7 +32,7 @@ int vga_hw_text_cell(u16 position,u16 *cell)
 
 /* Existing stock ELKS console graphics lock. Not memory protection.
  * Require the console tty; serial and pty devices reject this ioctl.
- * Do not enable raw keyboard IRQ delivery: retain ELKS tty input. */
+ * The optional raw keyboard session uses separate ioctls under this lock. */
 int vga_hw_acquire(void)
 {
     if(!isatty(0))return -1;
@@ -37,10 +40,24 @@ int vga_hw_acquire(void)
     w16_graphics_active(1);
     return 0;
 }
+/* Only the foreground IBM PC color tty1 is supported. Stock ELKS
+ * doesn't provide a portable scan-driver/foreground query. The caller
+ * must boot CONFIG_KEYBOARD_SCANCODE=y and actually be on tty1. */
+int vga_hw_raw_suitable(void)
+{
+    struct stat in,out;
+    return isatty(0)&&isatty(1)&&!fstat(0,&in)&&!fstat(1,&out)&&
+           S_ISCHR(in.st_mode)&&S_ISCHR(out.st_mode)&&
+           in.st_rdev==0x0400&&out.st_rdev==0x0400&&
+           rd8(0x40,0x49)==3&&rd16(0x40,0x4a)==80&&rd8(0x40,0x62)==0;
+}
+int vga_hw_raw_on(void){return ioctl(0,DCSET_KRAW,0)<0?-1:0;}
+/* ELKS DCREL_KRAW returns positive 1 on success. */
+int vga_hw_raw_off(void){return ioctl(0,DCREL_KRAW,0)<0?-1:0;}
 int vga_hw_release(void)
 {
     int rc=ioctl(0,DCREL_GRAPH,0);
-    w16_graphics_active(0);
+    if(!rc)w16_graphics_active(0);
     return rc;
 }
 #endif

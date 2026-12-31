@@ -2,6 +2,7 @@
  * No IRQ1 hook: ELKS retains physical keyboard ownership. 
  */
 #include "dos.h"
+#include "raw_keyboard.h"
 #include <unistd.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,7 +12,7 @@
 #include <sys/select.h>
 #include <sys/time.h>
 static struct termios saved;
-static int tty_saved,menu_keys;
+static int tty_saved,menu_keys,raw_input;
 static int pending,extended,pushed=-1;
 static u16 menu_letter;
 static u16 keybuf;
@@ -46,11 +47,12 @@ int dos_console_open(void)
 {
     struct termios t;const char *mode=getenv("DOS2ELKS_MENU_KEYS");
     menu_keys=mode&&mode[0]=='1'&&!mode[1];
+    raw_input=0;raw_keyboard_reset();
     row=col=0;pending=extended=0;pushed=-1;menu_letter=0;tty_saved=0;
     if(!isatty(0))return 0;
     if(tcgetattr(0,&saved))return -1;
     t=saved;t.c_lflag&=~(ECHO|ICANON|ISIG|IEXTEN);
-    t.c_iflag&=~(ICRNL|INLCR|IGNCR|IXON|IXOFF|ISTRIP);
+    t.c_iflag&=~(ICRNL|INLCR|IGNCR|IXON|IXOFF|ISTRIP|PARMRK|INPCK|IGNPAR|BRKINT|IGNBRK);
     t.c_cc[VMIN]=1;t.c_cc[VTIME]=0;
     if(tcsetattr(0,TCSANOW,&t))return -1;
     tty_saved=1;return 0;
@@ -58,7 +60,7 @@ int dos_console_open(void)
 void dos_console_close(void)
 {
     if(tty_saved)tcsetattr(0,TCSANOW,&saved);
-    tty_saved=0;
+    tty_saved=0;dos_console_raw_set(0);
 }
 static u8 scancode(u8 c)
 {
@@ -136,10 +138,60 @@ static int new_key(int block,u16 *out)
     if(tty_saved&&c==127)c=8;
     *out=((u16)scancode(c)<<8)|c;return 1;
 }
-int dos_key(int block,int consume,u16 *key)
+/* Drain available scan bytes to sample real held-key state. Reading
+ * one byte at a time matches the terminal's VMIN=1 configuration.
+ * Bound the nonblocking loop even for a continuously busy keyboard. */
+static void raw_poll(void)
 {
+    u8 b;unsigned i;
+    for(i=0;i<256&&byte_read(0,0,&b);i++)raw_keyboard_feed(b);
+}
+void dos_console_raw_set(int on)
+{
+    raw_input=!!on;
+    raw_keyboard_reset();
+    pending=extended=0;pushed=-1;menu_letter=0;
+}
+int dos_console_raw_active(void){return raw_input;}
+/* No dependency on tcflush(), which isn't implemented by all ELKS tty
+ * drivers. Drain old bytes around a kernel keyboard-mode transition. */
+void dos_console_discard_input(void)
+{
+    u8 b;unsigned i;
+    for(i=0;i<512&&byte_read(0,0,&b);i++);
+    pending=extended=0;pushed=-1;menu_letter=0;
+    raw_keyboard_clear();
+}
+int dos_bios_key(int block,int consume,int enhanced_key,u16 *key)
+{
+    if(raw_input){
+        u8 b;
+        raw_poll();
+        while(!raw_keyboard_get(consume,enhanced_key,key)){
+            if(!block||!byte_read(1,0,&b))return 0;
+            raw_keyboard_feed(b);
+        }
+        return 1;
+    }
     if(!pending){if(!new_key(block,&keybuf))return 0;pending=1;}
     *key=keybuf;if(consume)pending=0;return 1;
+}
+int dos_key(int block,int consume,u16 *key){return dos_bios_key(block,consume,0,key);}
+u16 dos_key_status(int enhanced_key)
+{
+    u16 key;
+    if(raw_input){
+        raw_poll();
+        key=raw_keyboard_flags();
+        return enhanced_key?key:(u8)key;
+    }
+    /* Legacy tty fallback: only infer Alt from a pending extended event. */
+    if(dos_key(0,0,&key)&&!(key&0xff)&&
+       ((key>=0x1000&&key<=0x1900)||
+        (key>=0x1e00&&key<=0x2600)||
+        (key>=0x2c00&&key<=0x3200)))
+        return enhanced_key?0x0208:0x0008;
+    return 0;
 }
 int dos_char(int block,int consume,u8 *ch)
 {
@@ -149,7 +201,13 @@ int dos_char(int block,int consume,u8 *ch)
     *ch=(u8)key;if(!*ch&&consume)extended=key>>8;
     return 1;
 }
-void dos_key_flush(void){u16 k;extended=0;pending=0;pushed=-1;menu_letter=0;while(dos_key(0,1,&k));}
+void dos_key_flush(void)
+{
+    u16 k;
+    extended=0;pending=0;pushed=-1;menu_letter=0;
+    if(raw_input){raw_poll();raw_keyboard_clear();return;}
+    while(dos_key(0,1,&k));
+}
 static int output(const void *p,u16 n)
 {
     int rc;u16 done=0;

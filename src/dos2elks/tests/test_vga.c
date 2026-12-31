@@ -7,6 +7,7 @@
 static u8 fb[8][640*480],dac[256][3],attr[17],mask=255;
 static int mode=3,owned,deny,fail_mode,acquires,releases,sets,dac_sets;
 static int attr_sets,page,paging_mode,paging_number;
+static int raw_allowed,raw_denied,mock_raw,raw_on,raw_off;
 static u16 cursor[8];
 static const struct {u16 mode,w,h,cols,rows,pages;} specs[]={
     {0x0d,320,200,40,25,8},{0x0e,640,200,80,25,4},
@@ -34,8 +35,16 @@ int vga_hw_acquire(void)
 }
 int vga_hw_release(void)
 {
-    assert(owned&&mode==3);owned=0;++releases;return 0;
+    assert(owned&&mode==3&&!mock_raw);owned=0;++releases;return 0;
 }
+int vga_hw_raw_suitable(void){return raw_allowed&&mode==3;}
+int vga_hw_raw_on(void)
+{
+    assert(owned&&!mock_raw);
+    if(raw_denied)return -1;
+    mock_raw=1;++raw_on;return 0;
+}
+int vga_hw_raw_off(void){assert(owned&&mock_raw&&mode==3);mock_raw=0;++raw_off;return 0;}
 void W16_CDECL vga_hw_call(struct vga_regs *r)
 {
     unsigned i,p;
@@ -55,17 +64,19 @@ void W16_CDECL vga_hw_call(struct vga_regs *r)
         r->ax=((mode==3?80:specs[spec()].cols)<<8)|mode;
         r->bx=page<<8;break;
     case 0x05:
-        assert((r->ax&255)<specs[spec()].pages);
+        assert((r->ax&255)<(mode==3?1:specs[spec()].pages));
         page=r->ax&255;break;
     case 0x02:case 0x03:
-        i=spec();p=r->bx>>8;assert(p<specs[i].pages);
+        p=r->bx>>8;assert(p<(mode==3?1:specs[spec()].pages));
         if((r->ax>>8)==2){
-            assert((r->dx>>8)<specs[i].rows&&(r->dx&255)<specs[i].cols);
+            assert((r->dx>>8)<(mode==3?25:specs[spec()].rows)&&(r->dx&255)<(mode==3?80:specs[spec()].cols));
             cursor[p]=r->dx;
         }else r->dx=cursor[p];
         break;
     case 0x09:case 0x0a:case 0x0e:
-        assert((r->bx>>8)<specs[spec()].pages);break;
+        assert((r->bx>>8)<(mode==3?1:specs[spec()].pages));break;
+    case 0x01:case 0x06:case 0x07:assert(mode==3);break;
+    case 0x08:assert(mode==3);r->ax=0x0741;break;
     case 0x0c:case 0x0d:
         i=spec();p=r->bx>>8;
         assert(p<specs[i].pages&&r->cx<specs[i].w&&r->dx<specs[i].h);
@@ -216,6 +227,25 @@ int main(void)
     dos_vga_enable();fail_mode=1;old=releases;
     assert(video(&r,0x0012)==125&&!owned&&mode==3&&releases==old+1);
     assert(dos_vga_error()&&!dos_vga_close());
+    /* Raw keyboard shares one graphics lock across text/VGA transitions. */
+    fail_mode=0;dos_vga_enable();
+    assert(dos_vga_raw_open()==-1&&!owned&&!mock_raw);
+    raw_allowed=raw_denied=1;old=releases;
+    assert(dos_vga_raw_open()==-1&&!owned&&!mock_raw&&releases==old+1);
+    raw_denied=0;old=acquires;
+    assert(!dos_vga_raw_open()&&owned&&mock_raw&&dos_console_raw_active());
+    assert(acquires==old+1&&raw_on==1&&mode==3);
+    r.bx=0;r.dx=0x0304;assert(video(&r,0x0200)<0&&!(r.flags&DOS_CF));
+    assert(video(&r,0x0300)<0&&r.dx==0x0304);
+    assert(video(&r,0x0800)<0&&r.ax==0x0741);
+    assert(video(&r,0x0f00)<0&&r.ax==0x5003);
+    assert(video(&r,0x0013)<0&&owned&&mock_raw&&mode==0x13&&acquires==old+1);
+    assert(video(&r,0x0003)<0&&owned&&mock_raw&&mode==3);
+    assert(dos_console_raw_active()&&raw_off==0);
+    assert(video(&r,0x0012)<0&&owned&&mock_raw&&mode==0x12&&acquires==old+1);
+    assert(!dos_vga_close()&&!owned&&!mock_raw&&mode==3&&raw_off==1);
+    assert(!dos_console_raw_active()&&!dos_vga_active());
+    puts("PASS: optional raw mode acquires graph lock once, draws BIOS text, reuses lock through VGA and disables raw before release");
     dos_services_close();dos_mem_release();
     puts("PASS: VGA 0D/0E/10/12/13h transitions, pixels/XOR, pages, text-cell read, cursors, DAC/attribute palettes, bounds and restore (mock BIOS)");
     return 0;

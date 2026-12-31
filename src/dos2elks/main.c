@@ -11,7 +11,7 @@
 static void usage(void)
 {
     fputs("dos2elks v2.0 experimental\n"
-          "usage: dos2elks [--backend=w16|kernel] [--arena-kb N] [--trace] [--vga] [--check] [--] PROGRAM.COM|EXE [args...]\n"
+          "usage: dos2elks [--backend=w16|kernel] [--arena-kb N] [--trace] [--vga] [--raw-keyboard] [--check] [--] PROGRAM.COM|EXE [args...]\n"
           "       dos2elks --help\n",stderr);
 }
 static void protect_hooks(void)
@@ -36,12 +36,13 @@ static void protect_hooks(void)
 int main(int argc,char **argv)
 {
     struct dos_image im;const char *why;const struct dos_backend *backend=&backend_w16;
-    int i,check=0,vga=-1,rc=125;u16 kb=128;
+    int i,check=0,vga=-1,raw=0,rc=125;u16 kb=128;
     for(i=1;i<argc;i++){
         if(!strcmp(argv[i],"--")){i++;break;}
         if(!strcmp(argv[i],"--help")){usage();return 0;}
         if(!strcmp(argv[i],"--trace")){dos_trace=1;continue;}
         if(!strcmp(argv[i],"--vga")){vga=1;continue;}
+        if(!strcmp(argv[i],"--raw-keyboard")){raw=1;continue;}
         if(!strcmp(argv[i],"--check")){check=1;continue;}
         if(!strcmp(argv[i],"--backend=w16")){backend=&backend_w16;continue;}
         if(!strcmp(argv[i],"--backend=kernel")){backend=&backend_kernel;continue;}
@@ -84,9 +85,22 @@ int main(int argc,char **argv)
     dos_services_init(im.psp);
     if(backend->open(&im)){fputs("dos2elks: cannot acquire interrupt router (another W16/DOS task?)\n",stderr);goto services;}
     if(vga)dos_vga_enable();
+    if(raw){
+        int k=dos_vga_raw_open();
+        if(k==-2)goto video_close;
+        if(k)fputs("dos2elks: raw keyboard unavailable; using terminal input\n",stderr);
+    }
     rc=backend->run(&im);
+video_close:
     if(dos_vga_close())rc=125;
-    if(dos_vga_error())fprintf(stderr,"dos2elks: %s\n",dos_vga_error());
+    if(dos_vga_error()){
+        if(dos_vga_active()){
+            const char *why=dos_vga_error();
+            dos_output(2,"dos2elks: ",10);
+            dos_output(2,why,(u16)strlen(why));
+            dos_output(2,"\r\n",2);
+        }else fprintf(stderr,"dos2elks: %s\n",dos_vga_error());
+    }
     backend->close(); /* MUST precede guest memory free and native process exit */
 services:
     dos_services_close();dos_console_close();
