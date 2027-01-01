@@ -1,6 +1,6 @@
 # dos2elks 
 
-An experimental native DOS API compatibility layer for ELKS. Supports WordStar 4.0 already.
+An experimental native DOS API compatibility layer for ELKS. Supports WordStar 4.0, FreeDOS edit, FreeDOS freemacs already.
 
 The project targets:
 
